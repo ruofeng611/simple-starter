@@ -7,6 +7,30 @@ use simple_starter_core::tracing::Level;
 use simple_starter_core::{AppContext, Extensions, Plugin};
 use toml::Value;
 
+/// Web plugin struct
+///
+/// Integrates the Axum Web framework, discovers and registers routes automatically, and starts the HTTP service.
+///
+/// # Usage
+/// Register it on `Application` to start the HTTP service automatically:
+///
+/// ```no_run
+/// use simple_starter_web::WebPlugin;
+///
+/// simple_starter_core::Application::new()
+///     .register_plugin(WebPlugin::new())
+///     .run();
+/// ```
+///
+/// # Three-phase lifecycle
+///
+/// - `assemble`: creates the `WebExtensionRegistry` and puts it into the extension storage so that
+///   other plugins depending on WebPlugin can register extensions such as middleware and router modifiers.
+/// - `finalize`: once all plugins have been assembled and components are ready, obtains the [`TcpListenerFactory`]
+///   from the component repository, consumes the registry, and registers the deferred background task.
+///
+/// ---
+///
 /// Web 插件结构
 ///
 /// 负责集成 Axum Web 框架，自动发现并注册路由，启动 HTTP 服务。
@@ -14,7 +38,9 @@ use toml::Value;
 /// # 使用方式
 /// 在 `Application` 上注册即可自动启动 HTTP 服务：
 ///
-/// ```ignore
+/// ```no_run
+/// use simple_starter_web::WebPlugin;
+///
 /// simple_starter_core::Application::new()
 ///     .register_plugin(WebPlugin::new())
 ///     .run();
@@ -31,7 +57,17 @@ pub struct WebPlugin {
     registry: WebExtensionRegistry,
 }
 
+impl Default for WebPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl WebPlugin {
+    /// Creates a `WebPlugin` instance
+    ///
+    /// ---
+    ///
     /// 创建 WebPlugin 实例
     pub fn new() -> Self {
         WebPlugin {
@@ -40,6 +76,12 @@ impl WebPlugin {
         }
     }
 
+    /// Adds extra routes manually
+    ///
+    /// Allows dynamically built routes to be mounted manually in addition to the automatically collected ones.
+    ///
+    /// ---
+    ///
     /// 手动添加额外路由
     ///
     /// 允许在自动收集之外，手动挂载动态构建的路由。
@@ -51,6 +93,12 @@ impl WebPlugin {
         self
     }
 
+    /// Adds a router modifier (a user-defined extension)
+    ///
+    /// Can be registered during `WebPlugin::new()`; the effect is the same as registering it through the `Application` context from another plugin.
+    ///
+    /// ---
+    ///
     /// 添加路由修改器（用户自定义扩展）
     ///
     /// 在 `WebPlugin::new()` 阶段即可注册，与其他插件通过 `Application` 上下文注册的效果相同。
@@ -62,6 +110,12 @@ impl WebPlugin {
         self
     }
 
+    /// Adds middleware (a user-defined extension)
+    ///
+    /// Can be registered during `WebPlugin::new()`; the effect is the same as registering it through the `Application` context from another plugin.
+    ///
+    /// ---
+    ///
     /// 添加中间件（用户自定义扩展）
     ///
     /// 在 `WebPlugin::new()` 阶段即可注册，与其他插件通过 `Application` 上下文注册的效果相同。
@@ -73,6 +127,12 @@ impl WebPlugin {
         self
     }
 
+    /// Sets the service scheme prefix (affects the startup log)
+    ///
+    /// Defaults to `"http"`; when TLS is enabled it is recommended to set it to `"https"`.
+    ///
+    /// ---
+    ///
     /// 设置服务协议前缀（影响启动日志）
     ///
     /// 默认值为 `"http"`，若启用了 TLS，建议设置为 `"https"`。
@@ -98,6 +158,13 @@ impl Plugin for WebPlugin {
         Value::Table(table)
     }
 
+    /// Assembly phase
+    ///
+    /// Moves the `WebExtensionRegistry` owned by `WebPlugin` itself into the extension storage
+    /// so that other plugins depending on WebPlugin can keep registering extensions.
+    ///
+    /// ---
+    ///
     /// 装配期
     ///
     /// 将 `WebPlugin` 自身的 `WebExtensionRegistry` 移入扩展存储，
@@ -111,6 +178,14 @@ impl Plugin for WebPlugin {
         Ok(())
     }
 
+    /// Finalize phase
+    ///
+    /// At this point `assemble` and `components_ready` of all plugins have completed and the extension registry has been populated
+    /// (including extensions registered by the user during `new()` and extensions registered by other plugins through the `AppContext`).
+    /// Obtains the listener factory from the component container, consumes the registry, and registers the background task.
+    ///
+    /// ---
+    ///
     /// 收尾期
     ///
     /// 此时所有插件的 `assemble` 与 `components_ready` 已完成，扩展注册表已被填充

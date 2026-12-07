@@ -1,125 +1,133 @@
 # simple-starter-core
 
-`simple-starter-core` 是 simple-starter 框架的**运行时核心**：提供配置管理、组件模型、依赖注入、插件系统、事件系统与生命周期管理。web / security 等插件与用户应用都构建在它之上。
+English | [简体中文](README.zh-CN.md)
 
-## 一、基本原理
+> **Experimental status and the unsafe boundary**
+>
+> - This is a 0.x experimental release; the public API may change in breaking ways.
+> - Trait injection reconstructs `Arc<dyn Trait>` by recording the vtable and data pointer at the moment of trait object coercion, and it therefore relies on the current Rust fat-pointer layout. That layout is neither a language guarantee nor a stable ABI; run the test suite before upgrading the compiler.
+> - A reconstructed vtable is valid only within the current process and must never be persisted or passed across processes.
 
-### 1. 组件模型
+`simple-starter-core` is the **runtime core** of the simple-starter framework: it provides configuration management, the component model, dependency injection, the plugin system, the event system and lifecycle management. Plugins such as web / security and user applications are all built on top of it.
 
-组件是框架管理的最小单元。每个组件经历完整的生命周期：
+## I. Basic Principles
 
-1. **注册**：`#[component]` / `#[provider]` / `#[configuration]` 宏在编译期生成静态注册元数据（`ComponentProcessorFactory`），通过 `inventory` 自动收集（Rust 无反射，依赖编译期静态收集）。
-2. **条件过滤**：注册期统一评估 `condition` 表达式，不满足者不参与装配。
-3. **依赖排序**：基于组件声明的三类依赖（名称 / trait / 类型）构建有向图，Kahn 拓扑排序得到创建顺序；存在依赖环时排序结果数小于组件总数，报错并给出环路径。
-4. **创建**：按依赖序调用构造函数，非注入字段使用 `Default::default()` 填充。
-5. **初始化**：每个组件创建完成后**立即**执行 `init_method`（注入完成后即执行，对应 Spring `@PostConstruct`；拓扑序保证依赖组件先完成 create + init，init 内可安全访问全部依赖组件）。方法签名 `async fn init(&self)`：以 `Arc<T>` 共享引用调用，实例所有权仍在仓库，仅能读取/借用自身。
-6. **容器就绪批次（可选）**：全部组件创建 + 初始化完成后，按创建序批次执行 `ComponentLifecycle::after_all_ready`（对应 Spring `SmartInitializingSingleton`）。
-7. **销毁前批次（可选）**：退出时先按创建序逆序批次执行 `ComponentLifecycle::before_destroy`（此时全局缓存未清空、全部组件存活可互相解析），再进入逐组件销毁。
-8. **销毁**：按创建序的逆序执行 `destroy_method`。方法签名 `async fn destroy(self)`：与 init 不同，以「有所有权」的实例 `T` 调用，所有权已从仓库移出，可消费字段、取出内部资源。销毁时要求无其他地方持有该实例（`Arc` 计数为 1），且无论组件是否实现 `destroy_method` 都强制校验：引用泄漏（计数 > 1）将报错暴露，而非静默不释放。
+### 1. Component model
 
-### 2. 依赖注入
+A component is the smallest unit the framework manages. Every component goes through the full lifecycle:
 
-注入目标支持三种形态，依赖声明方式决定注入策略：
+1. **Registration**: the `#[component]` / `#[provider]` / `#[configuration]` macros emit static registration metadata (`ComponentProcessorFactory`) at compile time, which `inventory` collects automatically (Rust has no reflection, so collection happens statically at compile time).
+2. **Conditional filtering**: every `condition` expression is evaluated during registration; anything that does not match takes no part in assembly.
+3. **Dependency ordering**: a directed graph is built from the three kinds of dependency a component can declare (name / trait / type), and Kahn's topological sort yields the creation order; if a dependency cycle exists the sorted result is shorter than the component count, so the framework reports an error together with the cycle path.
+4. **Creation**: constructors are invoked in dependency order, and fields that are not injected are filled with `Default::default()`.
+5. **Initialization**: `init_method` runs **immediately** after each component has been created (it runs as soon as injection is complete, the counterpart of Spring's `@PostConstruct`; topological order guarantees that dependency components have already finished create + init, so `init` can safely access all of them). Method signature `async fn init(&self)`: it is called through a shared `Arc<T>` reference, ownership of the instance still lives in the container, and the method can only read/borrow itself.
+6. **Container-ready batch (optional)**: once all components have been created + initialized, `ComponentLifecycle::after_all_ready` runs as a batch in creation order (the counterpart of Spring's `SmartInitializingSingleton`).
+7. **Pre-destruction batch (optional)**: on exit, `ComponentLifecycle::before_destroy` runs first as a batch in reverse creation order (at this point the global caches are not cleared yet and every component is alive, so they can still resolve each other), and only then does per-component destruction begin.
+8. **Destruction**: `destroy_method` is executed in reverse creation order. Method signature `async fn destroy(self)`: unlike init, it is called with an owning instance `T` whose ownership has been moved out of the container, so it can consume fields and take out internal resources. Destruction requires that nothing else holds the instance (`Arc` count of 1), and the check is enforced whether or not the component implements `destroy_method`: a leaked reference (count > 1) is surfaced as an error instead of being silently left unreleased.
 
-| 字段/参数形态 | 注入语义 | 依赖声明 |
+### 2. Dependency injection
+
+Injection targets come in three shapes, and the way a dependency is declared determines the injection strategy:
+
+| Field/parameter shape | Injection semantics | Dependency declaration |
 |---|---|---|
-| `Arc<T>`（无名称） | 按具体类型注入（primary 优先 → 短名快速路径 → 按类型唯一实例兜底，自定义名也能命中） | 类型 TypeId |
-| `Arc<T>`（有名称） | 按组件名精确注入 | 组件名 |
-| `Arc<dyn Trait>`（无名称） | 按 trait 注入唯一实现（多个实现报错） | trait TypeId |
-| `Arc<dyn Trait>`（有名称） | 按 trait + 名称注入指定实现 | 组件名 |
-| `Vec<Arc<dyn Trait>>` | 收集该 trait 的全部实现（不可按名） | trait TypeId |
+| `Arc<T>` (no name) | Injected by concrete type (primary first → short-name fast path → fall back to the unique instance of that type; custom names still match) | TypeId of the type |
+| `Arc<T>` (named) | Injected by exact component name | Component name |
+| `Arc<dyn Trait>` (no name) | Injected as the unique implementation of the trait (multiple implementations are an error) | TypeId of the trait |
+| `Arc<dyn Trait>` (named) | Injected as the given implementation via trait + name | Component name |
+| `Vec<Arc<dyn Trait>>` | Collects every implementation of the trait (cannot be by name) | TypeId of the trait |
 
-### 3. trait 对象注入与"trait 还原"原理
+### 3. Trait object injection and the "trait restoration" principle
 
-`Arc<dyn Trait>` 注入的关键难点是：trait 对象是**胖指针**（数据指针 + vtable 指针），而 Rust 的 vtable 布局未规范化，无法仅凭类型信息从零构造。
+The hard part of `Arc<dyn Trait>` injection is this: a trait object is a **fat pointer** (data pointer + vtable pointer), and Rust does not standardize the vtable layout, so one cannot be constructed from scratch out of type information alone.
 
-框架的解法是"**记录 + 还原**"两步：
+The framework solves it in two steps, "**record + restore**":
 
-1. **写入侧（coercion 瞬间记录）**：`#[injectable]` 宏生成 accessor，在 `Arc<ConcreteType>` 被向上转型（upcasting coercion）为 `Arc<dyn Injectable>` 的那一刻，编译器算出真实的 vtable——accessor 顺势把这个 vtable 与数据指针一起写入缓存条目 `TraitObjectEntry`（vtable 是 `'static` 只读数据，可安全长期保存）。
-2. **读取侧（拼回胖指针）**：注入时取出缓存的"数据指针 + 记录 vtable"，拼回 `Arc<dyn Trait>` 胖指针，完成 trait 还原。
+1. **Write side (recorded at the instant of coercion)**: the `#[injectable]` macro generates an accessor, and at the moment `Arc<ConcreteType>` is upcast (upcasting coercion) to `Arc<dyn Injectable>` the compiler computes the real vtable — the accessor stores that vtable, together with the data pointer, into the cache entry `TraitObjectEntry` (a vtable is `'static` read-only data, so it can safely be kept for the long term).
+2. **Read side (rebuild the fat pointer)**: during injection the cached "data pointer + recorded vtable" is taken out and assembled back into an `Arc<dyn Trait>` fat pointer, completing the trait restoration.
 
-配合 `TypeId` 直接匹配（trait 依赖在宏展开期生成 `TypeId::of::<dyn Trait>()`，const fn 编译期求值），全程无字符串桥接，跨 crate 同名 trait 不冲突。
+Combined with direct `TypeId` matching (trait dependencies produce `TypeId::of::<dyn Trait>()` during macro expansion, evaluated at compile time as a const fn), there is no string bridging anywhere along the way, and traits with the same name in different crates never collide.
 
-### 4. 插件系统
+### 4. Plugin system
 
-插件是框架级的扩展单元，按拓扑顺序（`dependencies()` 声明依赖）执行三阶段生命周期，与组件加载严格编排：
+A plugin is a framework-level extension unit. Plugins run a three-phase lifecycle in topological order (`dependencies()` declares dependencies) and are strictly interleaved with component loading:
 
 ```
-插件排序 → assemble（装配期）→ 组件加载 → components_ready（组件就绪期）→ finalize（收尾期）→ 启动钩子
+plugin sorting → assemble (assembly phase) → component loading → components_ready (component-ready phase) → finalize (finalization phase) → startup hooks
 ```
 
-| 周期 | 时机 | 职责 |
+| Phase | Timing | Responsibility |
 |---|---|---|
-| `assemble` | 组件加载前 | 将扩展注册表放入扩展存储（`Extensions`，本阶段唯一协作面），供其他插件注册扩展 |
-| `components_ready` | 组件全部 create + init 后 | 从组件仓库获取协作接口实例，构建插件协作结构（如中间件状态） |
-| `finalize` | 所有插件就绪后 | 消费扩展注册表、构建并启动服务 |
+| `assemble` | Before component loading | Puts the extension registry into extension storage (`Extensions`, the only collaboration surface in this phase) so other plugins can register extensions |
+| `components_ready` | After every component has been created + initialized | Fetches collaboration-interface instances from the component container and builds plugin collaboration structures (e.g. middleware state) |
+| `finalize` | After all plugins are ready | Consumes the extension registry, builds and starts services |
 
-### 5. 配置分层
+### 5. Configuration layering
 
-配置按优先级从低到高合并：**硬编码默认 → 插件默认配置 → 用户代码默认配置 → application.toml → application-{profile}.toml**。合并后的全局配置由 `AppContext` 持有（`AppContext::config()`），经插件 components_ready / finalize、启动/关闭钩子与 create 回调（配置组件）分发；通过 `get_config_value_by_path(&config, "a.b.c")` 按点分路径读取，或 `get_config_to_struct::<T>(&config, "prefix")` 反序列化为结构体。
+Configuration is merged from lowest to highest priority: **hard-coded defaults → plugin default configuration → user-code default configuration → application.toml → application-{profile}.toml**. The merged global configuration is held by `AppContext` (`AppContext::config()`) and distributed through plugin components_ready / finalize, the startup/shutdown hooks and the create callbacks (configuration components); read a value by dot-separated path with `get_config_value_by_path(&config, "a.b.c")`, or deserialize a section into a struct with `get_config_to_struct::<T>(&config, "prefix")`.
 
-### 6. 条件注册
+### 6. Conditional registration
 
-`#[component(condition = ...)]` / `#[provider(condition = ...)]` 支持注册期条件评估：条件不满足的组件自动退位。这是"插件提供默认实现、用户覆盖"的核心机制，详见下文 `ComponentCondition`。
+`#[component(condition = ...)]` / `#[provider(condition = ...)]` support evaluation at registration time: components whose condition does not hold step aside automatically. This is the core mechanism behind "a plugin provides the default implementation and the user overrides it"; see `ComponentCondition` below.
 
-## 二、导出的用户可用组件与 API
+## II. Exported User-Facing Components and API
 
-### 1. Application（应用构建器）
+### 1. Application (the application builder)
 
-`Application` 是应用入口，采用链式构建 + `run()` 启动：
+`Application` is the application entry point: it is built with a fluent chain and started by `run()`:
 
 ```rust
 fn main() {
     Application::new()
-        .register_plugin(MyPlugin::new())        // 注册插件（可多次）
-        .add_default_config(toml! { /* ... */ }) // 代码内默认配置
-        .add_startup_hook(|ctx| async move {     // 启动钩子（接收 &mut AppContext）
+        .register_plugin(MyPlugin::new())        // register a plugin (can be called repeatedly)
+        .add_default_config(toml! { /* ... */ }) // in-code default configuration
+        .add_startup_hook(|ctx| async move {     // startup hook (receives &mut AppContext)
             let db = ctx.container().get_component::<Database>()?;
             Ok(())
         })
-        .add_shutdown_hook(|ctx| async move { Ok(()) }) // 关闭钩子（接收 &mut AppContext）
+        .add_shutdown_hook(|ctx| async move { Ok(()) }) // shutdown hook (receives &mut AppContext)
         .run();
 }
 ```
 
-| 方法 | 说明 |
+| Method | Description |
 |---|---|
-| `new()` | 创建实例 |
-| `register_plugin(p)` | 注册插件（依赖关系自动拓扑排序） |
-| `add_default_config(v)` | 添加代码内默认配置（优先级高于插件默认、低于配置文件） |
-| `add_startup_hook(f)` / `add_shutdown_hook(f)` | 启动/关闭钩子（async 闭包，接收 `&mut AppContext` 可查询组件/读取配置/注册后台任务） |
-| `set_tokio_runtime_factory(f)` | 自定义 Tokio 运行时工厂 |
-| `add_log_layer_factory(l)` | 追加自定义 tracing layer |
-| `set_main_loop_hook(f)` | 自定义主循环（GUI 框架接管主线程，钩子按值接收 Application；主循环结束后 Application 析构自动执行关闭流程，主循环不返回时需在进程退出前手动 `drop(application)`） |
-| `context()` / `context_mut()` | 获取应用上下文 `AppContext`（配置、组件容器、扩展存储、后台任务注册器） |
-| `get_runtime_as_ref()` / `get_runtime_as_mut()` | 获取 Tokio 运行时引用（日常使用经 `handle().clone()` 跨线程 spawn） |
-| `run()` | 启动应用（阻塞） |
+| `new()` | Creates an instance |
+| `register_plugin(p)` | Registers a plugin (dependencies are topologically sorted automatically) |
+| `add_default_config(v)` | Adds in-code default configuration (higher priority than plugin defaults, lower than configuration files) |
+| `add_startup_hook(f)` / `add_shutdown_hook(f)` | Startup/shutdown hooks (async closures receiving `&mut AppContext`, which can query components, read configuration and register background tasks) |
+| `set_tokio_runtime_factory(f)` | Custom Tokio runtime factory |
+| `add_log_layer_factory(l)` | Appends a custom tracing layer |
+| `set_main_loop_hook(f)` | Custom main loop (a GUI framework takes over the main thread and receives the Application by value; once the main loop returns, dropping the Application runs the shutdown sequence automatically — if the main loop never returns, call `drop(application)` manually before the process exits) |
+| `context()` / `context_mut()` | Obtains the application context `AppContext` (configuration, component container, extension storage, background task registrar) |
+| `get_runtime_as_ref()` / `get_runtime_as_mut()` | Obtains a reference to the Tokio runtime (day-to-day use goes through `handle().clone()` to spawn across threads) |
+| `run()` | Starts the application (blocking) |
 
-> 关闭流程由 `Drop` 自动执行（取消任务 → 关闭钩子 → 插件逆序关闭 → 组件逆序销毁），无需用户显式调用。
-> 若宿主进程绕过析构直接终止（如 GUI 框架经 `std::process::exit` 退出），`Drop` 不会触发，需在进程退出前手动 `drop(application)` 保证关闭流程执行。
-> 注意：`Application` 不能在 Tokio 运行时上下文内 drop（`block_on` 约束）。
+> The shutdown sequence runs automatically from `Drop` (cancel tasks → shutdown hooks → plugins shut down in reverse order → components destroyed in reverse order); the user never has to invoke it explicitly.
+> If the host process terminates without running destructors (e.g. a GUI framework exiting through `std::process::exit`), `Drop` never fires, so call `drop(application)` manually before the process exits to guarantee that the shutdown sequence executes.
+> Note: `Application` must not be dropped inside a Tokio runtime context (a `block_on` constraint).
 
-### 2. 应用上下文与配置（运行时获取工具）
+### 2. Application context and configuration (runtime access utilities)
 
-组件查询与配置读取统一经 `AppContext`（`Application::context()` / 插件与钩子的 `&mut AppContext` 参数）：
+Component lookup and configuration reads all go through `AppContext` (`Application::context()` / the `&mut AppContext` parameter of plugins and hooks):
 
-| API | 说明 |
+| API | Description |
 |---|---|
-| `AppContext::config()` / `container()` | 全局配置（`Arc<Value>`）/ 组件容器（`Arc<ComponentContainer>`） |
-| `get_config_value_by_path(&config, "a.b")` | 按点分路径读取配置值 |
-| `get_config_to_struct::<T>(&config, "prefix")` | 按前缀反序列化配置为结构体 |
-| `insert_extension(v)` / `get_extension::<T>()` / `get_extension_mut::<T>()` / `remove_extension::<T>()` | 扩展上下文（AnyMap），插件间传递协作数据 |
-| `add_task_spawn_factory_in_context(f)` | 注册异步后台任务（接收 CancellationToken，优雅退出） |
-| `get_component::<T>()` | 按类型获取组件（primary 优先 → 短名快速路径 → 唯一实例兜底） |
-| `get_component_by_name::<T, _>("name")` | 按名称获取组件 |
-| `get_component_by_trait::<dyn Trait>()` | 按 trait 获取唯一实现 |
-| `get_component_by_trait_and_name::<dyn Trait>("name")` | 按 trait + 名称获取指定实现 |
-| `get_components_by_trait::<dyn Trait>()` | 收集 trait 全部实现 `Vec<Arc<dyn Trait>>` |
-| `app_container()` / `app_config()` | 全局上下文快照读取（无上下文传播场景的只读访问点，需 `[app] enable_global_snapshot = true`，详见下文） |
+| `AppContext::config()` / `container()` | Global configuration (`Arc<Value>`) / component container (`Arc<ComponentContainer>`) |
+| `get_config_value_by_path(&config, "a.b")` | Reads a configuration value by dot-separated path |
+| `get_config_to_struct::<T>(&config, "prefix")` | Deserializes the configuration under a prefix into a struct |
+| `insert_extension(v)` / `get_extension::<T>()` / `get_extension_mut::<T>()` / `remove_extension::<T>()` | Extension context (an AnyMap) for passing collaboration data between plugins |
+| `add_task_spawn_factory_in_context(f)` | Registers an async background task (receives a CancellationToken and exits gracefully) |
+| `get_component::<T>()` | Fetches a component by type (primary first → short-name fast path → fall back to the unique instance) |
+| `get_component_by_name::<T, _>("name")` | Fetches a component by name |
+| `get_component_by_trait::<dyn Trait>()` | Fetches the unique implementation of a trait |
+| `get_component_by_trait_and_name::<dyn Trait>("name")` | Fetches the given implementation via trait + name |
+| `get_components_by_trait::<dyn Trait>()` | Collects every implementation of the trait as `Vec<Arc<dyn Trait>>` |
+| `app_container()` / `app_config()` | Reads the global context snapshots (read-only access points for scenarios without context propagation; requires `[app] enable_global_snapshot = true`, see below) |
 
-#### 全局上下文快照（无上下文传播场景的读取点）
+#### Global context snapshots (read points for scenarios without context propagation)
 
-`app_container()` / `app_config()` 以全局静态快照镜像 `AppContext` 的组件容器与全局配置（安装与读取均为 `Arc` clone，不转移所有权），供**无上下文传播的场景**读取：用户自建后台线程、无法注入的工具函数等。典型用法是路由宏的 `state` 表达式（路由构建发生在插件 finalize 期，晚于容器快照安装）：
+`app_container()` / `app_config()` mirror the component container and the global configuration of `AppContext` into global static snapshots (both installation and reads are `Arc` clones and never transfer ownership) for **scenarios without context propagation** to read: background threads the user creates itself, utility functions that cannot receive injections, and so on. The typical use is the `state` expression of a route macro (routes are built during plugin finalize, later than the installation of the container snapshot):
 
 ```rust
 #[get(
@@ -131,45 +139,45 @@ fn main() {
 )]
 ```
 
-- **开关**：缺省**不安装**，配置 `[app] enable_global_snapshot = true` 时才安装；关闭时两个入口恒返回 `None`（框架内部不使用快照，关闭不影响框架运行）
-- **安装回执**：开启时启动日志分别打印 `Global config snapshot installed: [app_config]`（配置加载完成后）与 `Global container snapshot installed: [app_container]`（组件装配完成后）
-- **安装**：两个快照独立安装——配置快照在配置加载完成后（`Application::run` 起始），组件容器快照在 `after_all_ready` 批次后（批次内回调经钩子参数访问容器，不依赖全局快照）
-- **清空**：组件容器快照在 `before_destroy` 批次前清空（批次内同理用钩子参数）；配置快照在组件销毁完成后、关闭流程最后一步清空
-- **合法窗口**：`app_container` 仅运行期可读（`after_all_ready` 批次后至 `before_destroy` 批次前），窗口外返回 `None`；`app_config` 自配置加载完成至组件销毁完成全程可读。窗口外读取返回 `None`；已持有 `Arc` clone 的读者访问到的是已掏空的空壳（查询安全失败，不会悬垂）。注意：快照窗口只约束快照入口本身——容器查询安全窗口更宽（容器冻结起即安全，见第六节），框架主动传入容器引用的时机（钩子参数、`AppContext::container()`）不受快照窗口限制
-- **单实例约束**：静态槽位进程内全局唯一，同一进程先后启动多个 `Application` 时第二次安装 panic（fail-fast）
-- **定位**：这是依赖注入之外的逃生舱，不是注入机制的替代——能通过字段注入 / 钩子参数拿到上下文的代码应优先使用注入
+- **Switch**: **not installed** by default — snapshots are installed only when `[app] enable_global_snapshot = true`; while disabled both entry points always return `None` (the framework itself does not use the snapshots, so disabling them does not affect framework operation)
+- **Installation receipts**: when enabled, the startup log prints `Global config snapshot installed: [app_config]` (after configuration loading) and `Global container snapshot installed: [app_container]` (after component assembly) respectively
+- **Installation**: the two snapshots are installed independently — the configuration snapshot right after configuration loading (at the start of `Application::run`), the component container snapshot after the `after_all_ready` batch (callbacks inside that batch reach the container through hook parameters and do not rely on the global snapshot)
+- **Clearing**: the component container snapshot is cleared before the `before_destroy` batch (which likewise uses hook parameters); the configuration snapshot is cleared after component destruction, as the last step of the shutdown sequence
+- **Valid window**: `app_container` is readable only during the run period (after the `after_all_ready` batch, up to before the `before_destroy` batch) and returns `None` outside it; `app_config` is readable from the end of configuration loading all the way to the end of component destruction. Reads outside the window return `None`; a reader that already holds an `Arc` clone sees a hollowed-out shell (lookups fail safely and nothing dangles). Note: the snapshot windows constrain only the snapshot entry points themselves — the safe window for container queries is wider (it opens as soon as the container is frozen, see section VI), and the moments when the framework hands out a container reference (hook parameters, `AppContext::container()`) are not limited by the snapshot windows
+- **Single-instance constraint**: the static slots are globally unique per process, so starting several `Application`s in sequence in the same process panics on the second installation (fail-fast)
+- **Positioning**: this is an escape hatch beside dependency injection, not a replacement for the injection mechanism — code that can obtain the context through field injection / hook parameters should prefer injection
 
-### 3. 核心宏（本模块重导出，无需依赖 macro）
+### 3. Core macros (re-exported by this module, no need to depend on the macro crate)
 
-| 宏 | 作用 |
+| Macro | Purpose |
 |---|---|
-| `#[component]` | 标记结构体为组件：`name` / `init_method` / `destroy_method` / `condition` |
-| `#[provider]` | 标记函数为组件工厂：`name` / `destroy_method` / `condition` / `primary` |
-| `#[configuration]` | 标记结构体为配置组件，从全局配置反序列化 |
-| `#[inject]` | 标记字段/参数注入依赖 |
-| `#[injectable]` | 标记 trait 实现，注册 trait → 实现映射 |
-| `#[lifecycle]` | 标记 `ComponentLifecycle` 实现，注册容器级周期回调（`after_all_ready` / `before_destroy`） |
-| `#[event_listener]` | 声明式事件监听器 |
+| `#[component]` | Marks a struct as a component: `name` / `init_method` / `destroy_method` / `condition` |
+| `#[provider]` | Marks a function as a component factory: `name` / `destroy_method` / `condition` / `primary` |
+| `#[configuration]` | Marks a struct as a configuration component, deserialized from the global configuration |
+| `#[inject]` | Marks a field/parameter as an injected dependency |
+| `#[injectable]` | Marks a trait implementation, registering the trait → implementation mapping |
+| `#[lifecycle]` | Marks a `ComponentLifecycle` implementation, registering container-level periodic callbacks (`after_all_ready` / `before_destroy`) |
+| `#[event_listener]` | Declarative event listener |
 
 ```rust
 use simple_starter_core::{component, configuration, inject, injectable, provider};
 
-// 配置组件：从 TOML 的 [database] 段反序列化
+// configuration component: deserialized from the [database] section of the TOML
 #[derive(serde::Deserialize)]
 #[configuration("database")]
 struct DbConfig { url: String }
 
-// 函数工厂：适用于第三方类型 DatabaseConnection；参数自动按类型注入
+// function factory: for a third-party type such as DatabaseConnection; parameters are injected automatically by type
 #[provider]
 async fn db_factory(cfg: std::sync::Arc<DbConfig>) -> anyhow::Result<DatabaseConnection> {
     Database::connect(&cfg.url).await
 }
 
-// 多实例 + primary：mainDb 是按类型获取时的首要实例
+// multiple instances + primary: mainDb is the primary instance when fetching by type
 #[provider(name = "mainDb", primary)]
 async fn main_db() -> anyhow::Result<DatabaseConnection> { /* ... */ }
 
-// 结构体组件：字段注入依赖，init_method 在注入完成后立即执行
+// struct component: fields have their dependencies injected, and init_method runs immediately after injection
 #[component(init_method = "init")]
 struct UserService {
     #[inject]
@@ -179,9 +187,10 @@ impl UserService {
     async fn init(&self) -> anyhow::Result<()> { Ok(()) }
 }
 
-// 容器级周期（可选）：全部组件就绪后 / 全部组件销毁前批次回调，
-// 两方法均有默认空实现，按需覆写；签名带容器 Arc 引用（与 AppContext::container()
-// 返回形态一致），deref 直接查询，需传播所有权时显式 clone
+// container-level periodic callbacks (optional): batch callbacks after all components are ready /
+// before all components are destroyed. Both methods have empty default implementations; override as
+// needed. The signature takes a container Arc reference (the same shape AppContext::container()
+// returns) — deref to query directly, and clone explicitly when ownership must be propagated
 #[lifecycle]
 #[async_trait::async_trait]
 impl simple_starter_core::ComponentLifecycle for UserService {
@@ -192,25 +201,26 @@ impl simple_starter_core::ComponentLifecycle for UserService {
 }
 ```
 
-### 4. Plugin trait（自定义插件）
+### 4. Plugin trait (custom plugins)
 
 ```rust
 #[async_trait::async_trait]
 impl Plugin for MyPlugin {
     fn name(&self) -> &'static str { "MyPlugin" }
-    fn dependencies(&self) -> &[&'static str] { &["WebPlugin"] }  // 可选：声明依赖
-    fn default_config(&self) -> toml::Value { /* 可选：插件默认配置 */ }
+    fn dependencies(&self) -> &[&'static str] { &["WebPlugin"] }  // optional: declare dependencies
+    fn default_config(&self) -> toml::Value { /* optional: plugin default configuration */ }
 
-    // 装配期：仅授予扩展存储，组件尚未创建、配置与任务工厂不可见
+    // assembly phase: only extension storage is granted; no component exists yet, and configuration
+    // and the task factory are not visible
     async fn assemble(&mut self, extensions: &mut simple_starter_core::Extensions) -> anyhow::Result<()> { Ok(()) }
     async fn components_ready(&mut self, ctx: &mut simple_starter_core::AppContext) -> anyhow::Result<()> { Ok(()) }
     async fn finalize(&mut self, ctx: &mut simple_starter_core::AppContext) -> anyhow::Result<()> { Ok(()) }
 }
 ```
 
-### 5. Injectable trait（可注入 trait 的 supertrait）
+### 5. Injectable trait (the supertrait of injectable traits)
 
-所有**可注入 trait** 必须继承 `Injectable`（`Any + Send + Sync` 的 blanket impl），使 trait 对象可统一擦除为 `Arc<dyn Injectable>` 存入注入缓存：
+Every **injectable trait** must extend `Injectable` (a blanket impl for `Any + Send + Sync`), so that trait objects can be uniformly erased to `Arc<dyn Injectable>` and stored in the injection cache:
 
 ```rust
 use simple_starter_core::Injectable;
@@ -220,34 +230,34 @@ pub trait FileParser: Injectable {
 }
 ```
 
-> 仅参与注入的 trait 需要此约束。容器级周期回调（`ComponentLifecycle`）与事件监听器（`EventListener` / `AnyEventListener`）不参与 trait 注入，直接以 `Any + Send + Sync` 为 supertrait，不继承 `Injectable`。
+> Only traits that take part in injection need this bound. Container-level periodic callbacks (`ComponentLifecycle`) and event listeners (`EventListener` / `AnyEventListener`) do not take part in trait injection; they use `Any + Send + Sync` directly as their supertrait and do not extend `Injectable`.
 
-### 6. ComponentCondition（条件注册）
+### 6. ComponentCondition (conditional registration)
 
-| 条件 | 语义 |
+| Condition | Semantics |
 |---|---|
-| `on_missing_type::<T>()` | 无其他已注册组件是具体类型 `T`（默认实现 + 用户覆盖） |
-| `on_missing_trait::<dyn Trait>()` | 无其他已注册组件实现该 trait（trait 替换默认实现） |
-| `on_property("a.b")` | 全局配置存在该点分路径键 |
-| `on_property_eq("a.b", "v")` | 全局配置该键的字符串值等于 `v` |
-| `Custom(fn(&ConditionContext) -> bool)` | 用户自定义条件 |
+| `on_missing_type::<T>()` | No other registered component has the concrete type `T` (default implementation + user override) |
+| `on_missing_trait::<dyn Trait>()` | No other registered component implements the trait (the trait replaces the default implementation) |
+| `on_property("a.b")` | The global configuration contains that dot-separated path key |
+| `on_property_eq("a.b", "v")` | The string value of that key in the global configuration equals `v` |
+| `Custom(fn(&ConditionContext) -> bool)` | User-defined condition |
 
 ```rust
-// 默认实现：仅当用户未提供 CacheService 实现时才注册
+// default implementation: registered only when the user provides no CacheService implementation
 #[component(condition = simple_starter_core::ComponentCondition::on_missing_trait::<dyn CacheService>())]
 pub struct DefaultCacheService;
 ```
 
-### 7. 事件系统（Spring 风格发布/监听）
+### 7. Event system (Spring-style publish/listen)
 
 ```rust
 use simple_starter_core::{event_listener, inject, AppEvent, EventPublisherExt, component};
 
-// 1. 定义事件：实现 AppEvent 标记 trait
+// 1. define the event: implement the AppEvent marker trait
 #[derive(Debug)]
 struct UserLoginEvent { user_id: String }
 
-// 2. 定义监听器：impl 块 + #[event_listener]，随组件注册自动收集
+// 2. define the listener: an impl block + #[event_listener]; collected automatically with component registration
 #[component]
 struct LoginListener;
 #[event_listener]
@@ -256,7 +266,7 @@ impl EventListener<UserLoginEvent> for LoginListener {
     async fn on_event(&self, event: &UserLoginEvent) -> anyhow::Result<()> { Ok(()) }
 }
 
-// 3. 发布：注入 EventPublisher，调用 publish_event
+// 3. publish: inject EventPublisher and call publish_event
 #[component]
 struct LoginService {
     #[inject]
@@ -269,27 +279,27 @@ impl LoginService {
 }
 ```
 
-- `AppEvent`：事件标记 trait（blanket impl）
-- `EventListener<E>`：监听器 trait，`#[event_listener]` 作用于 impl 块完成注册；监听器仅作为回调组件被发布器收集，**不参与 trait 注入**（不继承 `Injectable`）
-- `EventPublisher`：发布器 trait；框架提供默认实现（`on_missing_trait` 条件注册，用户注册自己的 `EventPublisher` 实现时自动退位）；`EventPublisherExt::publish_event` 是便捷方法
-- 分派：按事件具体类型 `type_id` 分桶，监听器失败仅记日志，不中断广播
-- 生命周期对齐：监听器索引在容器就绪批次（`after_all_ready`）收集为强引用快照并冻结（运行期零锁分派）；销毁前批次（`before_destroy`）清空。强引用免去分派时的升级开销，`before_destroy` 清空负责断环：监听器常注入 `Arc<dyn EventPublisher>`（对发布器持强引用），若发布器再强引用监听器则两者互持形成引用环，组件永远无法释放，销毁时 `Arc` 计数无法归 1 而失败。清空索引释放监听器强引用后，销毁循环中各组件的 `Arc` 计数才能归 1
+- `AppEvent`: the event marker trait (blanket impl)
+- `EventListener<E>`: the listener trait; `#[event_listener]` on the impl block performs the registration. Listeners are only collected by the publisher as callback components and **do not take part in trait injection** (they do not extend `Injectable`)
+- `EventPublisher`: the publisher trait; the framework provides a default implementation (registered with the `on_missing_trait` condition, so it steps aside as soon as the user registers their own `EventPublisher` implementation); `EventPublisherExt::publish_event` is a convenience method
+- Dispatch: listeners are bucketed by the event's concrete `type_id`; a failing listener is only logged and does not interrupt the broadcast
+- Lifecycle alignment: the listener index is collected into a strong-reference snapshot during the container-ready batch (`after_all_ready`) and frozen (lock-free dispatch during the run period); it is cleared in the pre-destruction batch (`before_destroy`). Strong references remove the upgrade cost during dispatch, and clearing in `before_destroy` breaks reference cycles: listeners commonly inject `Arc<dyn EventPublisher>` (a strong reference to the publisher), so if the publisher also holds strong references to listeners the two hold each other in a cycle, no component can ever be released, and the `Arc` count cannot reach 1 at destruction, which fails. Only after the index is cleared and the listeners' strong references are dropped can each component's `Arc` count reach 1 in the destruction loop
 
-## 三、组合使用示例
+## III. Combined Usage Example
 
-以下示例串联配置、组件、trait 注入与启动钩子：
+The following example ties together configuration, components, trait injection and a startup hook:
 
 ```rust
 use simple_starter_core::{anyhow, component, configuration, inject, injectable, provider};
 use simple_starter_core::Application;
 use std::sync::Arc;
 
-// 1. 配置组件
+// 1. configuration component
 #[derive(serde::Deserialize)]
 #[configuration("database")]
 struct DbConfig { url: String }
 
-// 2. trait + 多实现（插件定义接口、用户提供实现）
+// 2. a trait with multiple implementations (the plugin defines the interface, the user provides implementations)
 trait FileParser: simple_starter_core::Injectable {
     fn parse(&self, content: &str) -> anyhow::Result<Vec<String>>;
 }
@@ -301,13 +311,13 @@ impl FileParser for JsonParser {
     fn parse(&self, content: &str) -> anyhow::Result<Vec<String>> { Ok(vec![content.into()]) }
 }
 
-// 3. 函数工厂（第三方类型）+ 参数自动注入
+// 3. function factory (third-party type) + automatic parameter injection
 #[provider]
 async fn db_factory(cfg: Arc<DbConfig>) -> anyhow::Result<Database> {
     Database::connect(&cfg.url).await
 }
 
-// 4. 业务组件：注入具体类型 + trait 全部实现
+// 4. business component: injects a concrete type + every implementation of a trait
 #[component(init_method = "init")]
 struct ParserService {
     #[inject]
@@ -334,24 +344,24 @@ fn main() {
 }
 ```
 
-## 四、扩展点
+## IV. Extension Points
 
-| 扩展点 | 机制 | 使用方式 |
+| Extension point | Mechanism | How to use |
 |---|---|---|
-| **Plugin trait** | 插件三阶段生命周期 + 拓扑排序 | 实现 `Plugin`，`register_plugin` 注册；`dependencies()` 声明插件依赖 |
-| **扩展上下文（Extensions）** | AnyMap 类型键存取 | 装配期经 `assemble` 参数直接存取；其余阶段经 `AppContext::insert_extension` / `get_extension_mut`，插件间传递协作注册表 |
-| **组件扩展（trait 对象注入）** | `Injectable` + `#[injectable]` + 条件注册 | 定义 trait 接口（继承 `Injectable`），插件提供默认实现（`on_missing_trait` 条件注册），用户注册自己的实现自动覆盖 |
-| **条件注册** | `ComponentCondition::Custom` | 自定义 `fn(&ConditionContext) -> bool`，注册期评估 |
-| **事件系统** | `AppEvent` + `#[event_listener]` + `EventPublisher` | 定义事件类型、实现监听器组件、注入发布器；注册自己的 `EventPublisher` 实现即自动替换默认实现 |
-| **Tokio 运行时** | `set_tokio_runtime_factory` | 自定义运行时构建（如设置全局线程池参数） |
-| **日志层** | `add_log_layer_factory` | 追加自定义 tracing layer（如 OpenTelemetry 导出） |
-| **后台任务** | `AppContext::add_task_spawn_factory_in_context` | 插件 components_ready / finalize 与启动钩子中注册伴随应用生命周期的异步任务，接收 `CancellationToken` 优雅退出 |
-| **主循环接管** | `set_main_loop_hook` | GUI 等场景接管主线程，框架后台派发核心任务；主循环结束后 Application 析构自动关闭，主循环不返回时需在进程退出前手动 `drop(application)` |
+| **Plugin trait** | Three-phase plugin lifecycle + topological sort | Implement `Plugin` and register it with `register_plugin`; declare plugin dependencies in `dependencies()` |
+| **Extension context (Extensions)** | AnyMap-style typed key/value storage | Access it directly through the `assemble` parameter during assembly; in the other phases use `AppContext::insert_extension` / `get_extension_mut` to pass collaboration registries between plugins |
+| **Component extension (trait object injection)** | `Injectable` + `#[injectable]` + conditional registration | Define a trait interface (extending `Injectable`), have the plugin provide a default implementation (registered with `on_missing_trait`), and a user implementation registered by the user overrides it automatically |
+| **Conditional registration** | `ComponentCondition::Custom` | A custom `fn(&ConditionContext) -> bool`, evaluated at registration time |
+| **Event system** | `AppEvent` + `#[event_listener]` + `EventPublisher` | Define the event type, implement listener components, inject the publisher; registering your own `EventPublisher` implementation automatically replaces the default one |
+| **Tokio runtime** | `set_tokio_runtime_factory` | Customize runtime construction (e.g. set global thread-pool parameters) |
+| **Log layers** | `add_log_layer_factory` | Append a custom tracing layer (e.g. OpenTelemetry export) |
+| **Background tasks** | `AppContext::add_task_spawn_factory_in_context` | Register async tasks that live as long as the application from plugin components_ready / finalize and startup hooks; they receive a `CancellationToken` and exit gracefully |
+| **Main loop takeover** | `set_main_loop_hook` | GUI-style scenarios take over the main thread while the framework dispatches its core task in the background; when the main loop returns, dropping the Application shuts down automatically — if the main loop never returns, call `drop(application)` manually before the process exits |
 
-### 典型扩展场景：定义可覆盖的插件接口
+### Typical extension scenario: defining an overridable plugin interface
 
 ```rust
-// 插件侧：定义接口 + 默认实现（条件注册）
+// plugin side: define the interface + a default implementation (conditionally registered)
 pub trait CacheService: simple_starter_core::Injectable {
     async fn get(&self, key: &str) -> Option<String>;
 }
@@ -364,7 +374,7 @@ impl CacheService for InMemoryCacheService {
     async fn get(&self, key: &str) -> Option<String> { None }
 }
 
-// 用户侧：注册自己的实现，默认实现自动退位
+// user side: register your own implementation and the default implementation steps aside
 #[component]
 pub struct RedisCacheService;
 #[injectable]
@@ -374,82 +384,82 @@ impl CacheService for RedisCacheService {
 }
 ```
 
-## 五、启动流程图
+## V. Startup Flow Diagram
 
 ```mermaid
 graph TD
     Start(["Application::run"]) --> ConfigLoad
 
-    subgraph S_Config ["1. 配置与日志加载"]
-        ConfigLoad[加载全局配置] --> LoadBase["加载 application.toml"]
-        LoadBase --> CheckProfile{是否存在 Profile?}
-        CheckProfile -- 是 --> LoadProfile["加载 application-{profile}.toml"]
-        LoadProfile --> MergeConfig["合并配置: 默认 + 基础 + Profile"]
-        CheckProfile -- 否 --> MergeConfig
-        MergeConfig --> InstallConfigSnapshot["安装配置快照 app_config"]
-        InstallConfigSnapshot --> InitTracing[初始化 Tracing 日志系统]
-        InitTracing --> SetupLayers[设置日志层 & 文件守卫]
+    subgraph S_Config ["1. configuration and logging setup"]
+        ConfigLoad[Load global configuration] --> LoadBase["load application.toml"]
+        LoadBase --> CheckProfile{Profile present?}
+        CheckProfile -- Yes --> LoadProfile["load application-{profile}.toml"]
+        LoadProfile --> MergeConfig["merge configuration: defaults + base + profile"]
+        CheckProfile -- No --> MergeConfig
+        MergeConfig --> InstallConfigSnapshot["install configuration snapshot app_config"]
+        InstallConfigSnapshot --> InitTracing[Initialize the Tracing logging system]
+        InitTracing --> SetupLayers[Set log layers & file guards]
     end
 
-    subgraph S_Runtime ["2. 运行时初始化"]
-        SetupLayers --> InitRuntime[初始化 Tokio 运行时]
-        InitRuntime --> CheckFactory{是否有自定义工厂?}
-        CheckFactory -- 是 --> UseFactory[使用自定义运行时工厂]
-        CheckFactory -- 否 --> BuildRuntime[构建 多线程/单线程 运行时]
+    subgraph S_Runtime ["2. runtime initialization"]
+        SetupLayers --> InitRuntime[Initialize the Tokio runtime]
+        InitRuntime --> CheckFactory{Custom factory?}
+        CheckFactory -- Yes --> UseFactory[Use the custom runtime factory]
+        CheckFactory -- No --> BuildRuntime[Build a multi-threaded/single-threaded runtime]
     end
 
-    subgraph S_Start ["3. 启动阶段"]
-        UseFactory --> CallStart["调用 self.start()"]
+    subgraph S_Start ["3. startup phase"]
+        UseFactory --> CallStart["call self.start()"]
         BuildRuntime --> CallStart
-        CallStart --> PluginSort[按依赖排序插件]
-        PluginSort --> PluginAssemble["循环: plugin.assemble() 装配期"]
-        PluginAssemble --> CheckComps{是否存在组件?}
+        CallStart --> PluginSort[Sort plugins by dependency]
+        PluginSort --> PluginAssemble["loop: plugin.assemble() assembly phase"]
+        PluginAssemble --> CheckComps{Any components?}
 
-        subgraph S_Components ["组件加载流程"]
-            CheckComps -- 是 --> CompLoad[加载组件仓库]
-            CompLoad --> CompReg[注册并检查名称唯一性]
-            CompReg --> CompCond[条件评估与过滤]
-            CompCond --> CompTopo[计算依赖拓扑顺序]
-            CompTopo --> CompCycle{检测到循环依赖?}
-            CompCycle -- 是 --> Error[返回错误]
-            CompCycle -- 否 --> CompCreate["循环: create + init（创建后立即初始化）"]
-            CompCreate --> AfterAllReady["容器冻结（查询窗口开启）+ after_all_ready 批次"]
+        subgraph S_Components ["component loading flow"]
+            CheckComps -- Yes --> CompLoad[Load the component registry]
+            CompLoad --> CompReg[Register and check name uniqueness]
+            CompReg --> CompCond[Evaluate conditions and filter]
+            CompCond --> CompTopo[Compute the dependency topological order]
+            CompTopo --> CompCycle{Cyclic dependency detected?}
+            CompCycle -- Yes --> Error[Return an error]
+            CompCycle -- No --> CompCreate["loop: create + init (initialize immediately after creation)"]
+            CompCreate --> AfterAllReady["freeze the container (query window opens) + after_all_ready batch"]
         end
 
-        CheckComps -- 否 --> PluginCompReady
-        AfterAllReady --> InstallContainerSnapshot["安装容器快照 app_container"]
-        InstallContainerSnapshot --> PluginCompReady["循环: plugin.components_ready() 组件就绪期"]
-        PluginCompReady --> PluginFinalize["循环: plugin.finalize() 收尾期"]
-        PluginFinalize --> StartHooks[执行启动钩子 Startup Hooks]
+        CheckComps -- No --> PluginCompReady
+        AfterAllReady --> InstallContainerSnapshot["install container snapshot app_container"]
+        InstallContainerSnapshot --> PluginCompReady["loop: plugin.components_ready() component-ready phase"]
+        PluginCompReady --> PluginFinalize["loop: plugin.finalize() finalization phase"]
+        PluginFinalize --> StartHooks[Run startup hooks]
     end
 
-    subgraph S_Execution ["4. 主运行循环（容器查询安全窗口）"]
-        StartHooks --> CheckMainLoop{是否有自定义主循环?}
-        CheckMainLoop -- "是 (如 GUI)" --> SpawnCore["后台派发 App 核心管理任务"]
-        SpawnCore --> UserLoop[执行用户自定义主循环钩子]
-        UserLoop --> UserDrop["主循环结束，Application 析构"]
-        CheckMainLoop -- "否 (默认)" --> BlockCore["阻塞等待 App 核心任务"]
+    subgraph S_Execution ["4. main run loop (safe window for container queries)"]
+        StartHooks --> CheckMainLoop{Custom main loop?}
+        CheckMainLoop -- "Yes (e.g. GUI)" --> SpawnCore["dispatch the App core management task in the background"]
+        SpawnCore --> UserLoop[Run the user-defined main loop hook]
+        UserLoop --> UserDrop["main loop ends, Application drops"]
+        CheckMainLoop -- "No (default)" --> BlockCore["block waiting for the App core task"]
 
-        subgraph S_CoreTask ["核心任务逻辑"]
-            BlockCore --> TaskSpawn["派发注册的后台任务"]
-            TaskSpawn --> WaitSignal[等待退出信号 Ctrl+C / SIGTERM]
+        subgraph S_CoreTask ["core task logic"]
+            BlockCore --> TaskSpawn["spawn registered background tasks"]
+            TaskSpawn --> WaitSignal[Wait for an exit signal Ctrl+C / SIGTERM]
         end
 
-        WaitSignal --> AutoShutdown[触发自动关闭流程]
+        WaitSignal --> AutoShutdown[Trigger the automatic shutdown sequence]
     end
 
-    subgraph S_Shutdown ["5. 关闭流程"]
-        UserDrop --> ShutdownStart["执行 shutdown()"]
+    subgraph S_Shutdown ["5. shutdown sequence"]
+        UserDrop --> ShutdownStart["run shutdown()"]
         AutoShutdown --> ShutdownStart
-        ShutdownStart --> CancelToken[取消异步任务 Token]
-        CancelToken --> WaitCore[等待核心任务结束]
-        WaitCore --> DownHooks[执行关闭钩子 Shutdown Hooks]
-        DownHooks --> PluginDown["插件关闭 (逆序)"]
-        PluginDown --> ClearContainerSnapshot["清空容器快照 app_container"]
-        ClearContainerSnapshot --> BeforeDestroy["容器级 before_destroy 批次"]
-        BeforeDestroy --> CompDown["组件销毁 (逆序)"]
-        CompDown --> ClearConfigSnapshot["清空配置快照 app_config（最后一步）"]
-        ClearConfigSnapshot --> End([程序退出])
+        ShutdownStart --> CancelToken[Cancel the async task token]
+        CancelToken --> WaitCore[Wait for the core task to finish]
+        WaitCore --> DownHooks[Run shutdown hooks]
+        DownHooks --> PluginDown["shut down plugins (reverse order)"]
+        PluginDown --> ClearContainerSnapshot["clear the container snapshot app_container"]
+        ClearContainerSnapshot --> BeforeDestroy["container-level before_destroy batch"]
+        BeforeDestroy --> CompDown["destroy components (reverse order)"]
+        CompDown --> ClearConfigSnapshot["clear the configuration snapshot app_config (last step)"]
+        ClearConfigSnapshot --> End([process exits])
     end
 
     style Start fill:#f9f,stroke:#333,stroke-width:2px
@@ -460,84 +470,84 @@ graph TD
     style S_Shutdown fill:#ffebee,stroke:#b71c1c
 ```
 
-## 六、并发安全与使用周期（UB 约束）
+## VI. Concurrency Safety and Usage Windows (UB Constraints)
 
-框架以无锁快照（`FreezeCell`）实现零锁读：写操作收敛到装配/销毁窗口（**单任务串行**——启动/销毁流程是一个 `block_on` 顶层 future，固定于调用线程执行、不被工作窃取；即使将来跨线程迁移，同一任务内 await 前后的操作有 happens-before，仍无竞争），读操作收敛到容器冻结后的查询安全窗口（多线程并发只读）。以下内容约束两类未定义行为（UB）并给出各使用方的安全周期。
+The framework achieves lock-free reads through lock-free snapshots (`FreezeCell`): writes are confined to the assembly/destruction windows (**single-task serial** — the startup/destruction sequence is one top-level `block_on` future pinned to the calling thread and never work-stolen; even if it were migrated across threads in the future, operations before and after an await inside the same task have a happens-before relationship, so there is still no contention), and reads are confined to the safe query window that opens once the container is frozen (concurrent multi-threaded read-only access). The following constrains two classes of undefined behavior (UB) and states the safe window for each consumer.
 
-> **安全窗口的定位**：本节安全窗口指的是**通过容器获取组件**（查询）的窗口，**不是组件实例本身的安全访问窗口**——实例经 `Arc` 保活：一旦拿到 `Arc<T>`，实例数据只读访问不受窗口限制（持有者随时可读）；销毁期对仍被持有的实例，框架以计数校验报错兑底而非释放，实例访问始终安全（代价是报错/泄漏，而非 UB）。
+> **What these windows mean**: the safe window in this section is the window for **obtaining components through the container** (queries), **not** the safe-access window of the component instance itself — instances are kept alive by `Arc`: once you hold an `Arc<T>`, read-only access to the instance data is not limited by the window (a holder may read at any time); for instances still held during destruction, the framework backs off to a reference-count check that reports an error instead of releasing the instance, so instance access is always safe (the cost is an error/leak, not UB).
 >
-> **入口分档**：框架主动传入容器引用的时机（钩子参数 `&Arc<ComponentContainer>`、`AppContext::container()`）都处于查询安全窗口内——**收到引用即可放心查询，无需额外判断窗口**；需要自行判断窗口的只有无框架时机保证的全局快照入口（`app_container()` 开区间）。
+> **Entry points by category**: every moment at which the framework hands out a container reference (the hook parameter `&Arc<ComponentContainer>`, `AppContext::container()`) lies inside the safe query window — **a reference in hand means queries are safe, with no extra window check needed**; the only entry point that requires you to judge the window yourself is the global snapshot entry point, for which the framework gives no timing guarantee (`app_container()`, an open interval).
 
-### 1. UB 面与防线
+### 1. UB surfaces and defenses
 
-**面 A：窗口外并发读写（运行时拒绝 + 契约兜底）**——快照写侧（装配期写入、销毁期取回）与读侧（任意线程读取）的并发防护：
+**Surface A: concurrent reads/writes outside the window (rejected at runtime + contract as the backstop)** — protection between the snapshot write side (written during assembly, reclaimed during destruction) and the read side (reads from any thread):
 
-**装配期（UB 面已消除）**：
+**Assembly phase (the UB surface is already eliminated)**:
 
-- 外部并发读被 poll 段守卫运行时拒绝：BUILDING 态仅装配任务自身可读（含装配任务 spawn 的同线程调度任务在内的外部执行流一律 `None`，不触数据）；写侧对 core 外不可见（`pub(crate)`）；
-- 装配任务自身读写交替：create/init 采用 temporarily remove 模式（先取出处理器所有权、释放对仓库的可变借用，await 期间回调只读查询，完成后插回）——写侧借用不跨 await，`&mut` 与 `&T` 生存期不重叠；
-- freeze 发布边界：Release-Acquire 配对——读者 load 到 READY 必然看到全部写入（要么完整读到、要么 `None`，无半成品可见）。
+- Concurrent external reads are rejected at runtime by the poll-section guard: in the BUILDING state only the assembly task itself can read (every external execution flow, including same-thread scheduled tasks spawned by the assembly task, gets `None` and never touches the data); the write side is invisible outside core (`pub(crate)`);
+- The assembly task itself alternates reads and writes: create/init use the temporarily remove pattern (take ownership of the processor first, release the mutable borrow of the registry, let callbacks do read-only queries during the await, then put it back) — the write-side borrow never crosses an await, so the `&mut` and `&T` lifetimes never overlap;
+- The freeze publication boundary: a Release-Acquire pair — a reader that loads READY is guaranteed to see every write (it either reads everything or gets `None`, never a half-built state).
 
-**销毁期（各读入口的并发窗口）**：
+**Destruction phase (the concurrent window of each read entry point)**:
 
-读路径共性：查询入口内部立即 `Arc` clone（借用纳秒级、不跨 await），克隆后数据由 `Arc` 计数保活；`take` 先 CAS 转移 DESTROYING 态——此后发起的新读一律 `None`。各入口的窗口均为「get 到 clone 完成之间」的瞬间：
+What all read paths share: the query entry point clones the `Arc` immediately (a nanosecond-scale borrow that does not cross an await), and the `Arc` count keeps the data alive after the clone; `take` first CAS-transitions to the DESTROYING state — every new read started after that gets `None`. The window of each entry point is the instant "between the get and the completion of the clone":
 
-- **全局快照**（`app_container()` / `app_config()`）：get 到 clone 之间与清空的瞬间重叠是唯一窗口；克隆后的 `Arc` 保活容器/配置，清空后继续查询为空壳（内部 cell 返回 `None`，安全失败）；
-- **事件发布器**（`publish`）：克隆外层 `Arc<Vec<_>>` 后跨 await 分派——分派期间数据由 `Arc` 保活，清空仅释放发布器自身那份引用；get 到 clone 之间与清空的瞬间重叠是唯一窗口；
-- **组件容器查询**（`get_component` 系列）：各层 cell 的 get 到 clone 之间与 take 的瞬间重叠是唯一窗口；克隆后的 `Arc<T>` 实例保活，销毁经 `try_unwrap` 计数校验报错而非 UB。
+- **Global snapshots** (`app_container()` / `app_config()`): the only window is an overlap between "get to clone" and the instant of clearing; the cloned `Arc` keeps the container/configuration alive, and after clearing further queries see a hollow shell (the inner cell returns `None` — a safe failure);
+- **Event publisher** (`publish`): after cloning the outer `Arc<Vec<_>>` it dispatches across awaits — the data stays alive through `Arc` during dispatch, and clearing only releases the publisher's own reference; the only window is an overlap between "get to clone" and the instant of clearing;
+- **Component container queries** (the `get_component` family): the only window is an overlap between each layer's "get to clone" and the instant of `take`; the cloned `Arc<T>` keeps the instance alive, and destruction reports an error through the `try_unwrap` count check rather than causing UB.
 
-**窗口的触发前提与概率定性**：
+**Prerequisites and likelihood of hitting the window**:
 
-- 该窗口仅当读者违反生命周期约束（钩子内 spawn 不 await 的任务 / 自建线程，未收编）时才可能被触达——合法读者全部为框架托管任务，运行期结束时已 cancel + await 收编，take 时无读者；
-- 即使违反约束，容器查询是短暂过程（查询入口内部立即 `Arc` clone，借用纳秒级），与 take 窗口重叠是小概率事件。
+- The window can only be reached when a reader violates the lifecycle contract (a task spawned inside a hook and never awaited / a self-created thread — something not brought under framework management) — every legitimate reader is a framework-managed task, already cancelled + awaited into the fold when the run period ends, so no reader exists at `take` time;
+- Even when the contract is violated, a container query is a brief operation (the entry point clones the `Arc` immediately; the borrow is nanosecond-scale), so overlapping the take window is a low-probability event.
 
-**面 B：用户 unsafe 代码撒谎**——`unsafe impl Send/Sync`（非线程安全类型跨线程）、unsafe 延长引用生命周期（自制 `&'static` 悬垂）、unsafe 裸指针。框架无法防护，属 Rust unsafe 的根本边界。
+**Surface B: user unsafe code that lies** — `unsafe impl Send/Sync` (moving a non-thread-safe type across threads), unsafe lifetime extension (a hand-rolled dangling `&'static`), unsafe raw pointers. The framework cannot defend against these; they are the fundamental boundary of Rust unsafe.
 
-框架侧防线：快照写侧对 core 外不可见（`pub(crate)`）；装配期读经 poll 段守卫、销毁期新读经 DESTROYING 态运行时拒绝；只读入口返回 `Arc` clone；safe 路径安全失败（返回 `None` / 报错暴露 / panic fail-fast）；销毁期窗口靠收编契约消除（违规触达为小概率事件，见上文）。
+Framework-side defenses: the snapshot write side is invisible outside core (`pub(crate)`); assembly-phase reads go through the poll-section guard, and new reads during destruction are rejected at runtime by the DESTROYING state; read-only entry points return `Arc` clones; safe paths fail safely (return `None` / surface an error / panic fail-fast); the destruction-phase window is eliminated by the management contract (violations reaching it are a low-probability event, see above).
 
-### 2. 生命周期时序
+### 2. Lifecycle timeline
 
 ```text
-配置加载 + 配置快照安装（app_config 窗口开启）
-assemble（插件扩展参数）
-  → create + init（装配期：单任务串行、固定调用线程；写侧借用经 temporarily remove 不跨 await，外部并发读被 poll 段守卫拒绝）
-  → 容器冻结（容器查询安全窗口开启：仓库全部只读）
-  → after_all_ready 批次（钩子参数访问容器，无全局快照）
-  → 容器快照安装（app_container 窗口开启）
-  ─────────── 运行期（容器查询安全窗口：多线程并发只读，零锁）───────────
-  → 容器快照清空（app_container 窗口关闭）
-  → before_destroy 批次（钩子参数访问容器）
-  → 缓存/索引清空（take 先 CAS 转移 DESTROYING 态，此后新读一律 None）
-  → 销毁循环（逆拓扑序 destroy_method，查询窗口关闭）
-  → 配置快照清空（app_config 窗口关闭，关闭流程最后一步）
+configuration loading + configuration snapshot installation (app_config window opens)
+assemble (plugin extension parameter)
+  → create + init (assembly phase: single-task serial, pinned calling thread; the write-side borrow never crosses an await thanks to temporarily remove, and concurrent external reads are rejected by the poll-section guard)
+  → container freeze (safe container-query window opens: the registry is entirely read-only)
+  → after_all_ready batch (the container is reached through hook parameters; no global snapshot)
+  → container snapshot installation (app_container window opens)
+  ─────────── run period (safe container-query window: concurrent multi-threaded read-only, zero locks) ───────────
+  → container snapshot cleared (app_container window closes)
+  → before_destroy batch (the container is reached through hook parameters)
+  → caches/indexes cleared (take CAS-transitions to DESTROYING first, after which every new read gets None)
+  → destruction loop (reverse topological order destroy_method; query window closed)
+  → configuration snapshot cleared (app_config window closes; the last step of the shutdown sequence)
 ```
 
-### 3. 安全使用周期
+### 3. Safe usage windows
 
-| 使用方 / 访问入口 | 安全窗口（容器查询） | 窗口外行为 |
+| Consumer / access entry | Safe window (container queries) | Behavior outside the window |
 |---|---|---|
-| **容器查询总窗口** | **容器冻结（`after_all_ready` 批次前）→ `before_destroy` 批次（含）**——冻结后仓库全部只读，无论经何种入口查询都安全 | 冻结前为装配期（仓库可写，不可查询）；销毁循环开始后仓库拆解 |
-| 钩子参数 `&Arc<ComponentContainer>` | 框架在 `after_all_ready` / `before_destroy` 批次主动传入，**传入即安全** | — |
-| `AppContext::container()` | 框架在 components_ready / finalize / 启动钩子 / 关闭钩子主动传入 ctx，**传入即安全** | — |
-| 插件 `assemble` | 仅扩展参数（组件未创建，无组件 API） | 组件不可得 |
-| 插件 `shutdown_hook` | 无上下文参数；持有 `Arc` clone 则保活安全 | — |
-| `destroy_method` 内 | 可访问自身依赖（被依赖者后销毁）；依赖者不可得（销毁校验计数） | — |
-| 全局快照 `app_container()` | **`after_all_ready` 批次（不含）→ `before_destroy` 批次（不含）**——唯一需自行判断窗口的入口 | 返回 `None`（批次内经钩子参数） |
-| 全局快照 `app_config()` | **配置加载完成后 → 组件销毁完成**（关闭流程最后一步清空） | 返回 `None`；已持有 `Arc` clone 者保活 |
-| 默认事件发布器 | **`after_all_ready` 批次（不含）→ `before_destroy` 批次（不含）** | 批次内分派依执行顺序（可能未收集/已清空） |
+| **Overall container-query window** | **Container freeze (before the `after_all_ready` batch) → the `before_destroy` batch (inclusive)** — after the freeze the registry is entirely read-only, so queries through any entry point are safe | Before the freeze the assembly phase applies (the registry is writable and must not be queried); once the destruction loop starts the registry is dismantled |
+| Hook parameter `&Arc<ComponentContainer>` | The framework passes it in during the `after_all_ready` / `before_destroy` batches, **so it is safe on arrival** | — |
+| `AppContext::container()` | The framework passes `ctx` in during components_ready / finalize / startup hooks / shutdown hooks, **so it is safe on arrival** | — |
+| Plugin `assemble` | Extension parameters only (components are not created yet; no component API) | Components are unavailable |
+| Plugin `shutdown_hook` | No context parameter; holding an `Arc` clone keeps things alive safely | — |
+| Inside `destroy_method` | Its own dependencies are accessible (dependents are destroyed later); dependents are unavailable (count check at destruction) | — |
+| Global snapshot `app_container()` | **The `after_all_ready` batch (exclusive) → the `before_destroy` batch (exclusive)** — the only entry point where you must judge the window yourself | Returns `None` (inside the batches, use hook parameters) |
+| Global snapshot `app_config()` | **From the end of configuration loading → the end of component destruction** (cleared as the last step of the shutdown sequence) | Returns `None`; holders of an `Arc` clone keep it alive |
+| Default event publisher | **The `after_all_ready` batch (exclusive) → the `before_destroy` batch (exclusive)** | Dispatch inside the batches depends on execution order (may not be collected yet / already cleared) |
 
-边界差异说明（按访问入口分档）：
-- **容器查询总窗口**：容器冻结（`after_all_ready` 批次前）→ `before_destroy` 批次（含）。冻结后仓库全部只读，查询始终安全；冻结前为装配期（仓库可写、不可查询），销毁循环开始后仓库拆解（查询退化）。
-- **框架主动传入引用的入口无需关注窗口**：`after_all_ready` / `before_destroy` 批次的钩子参数 `&Arc<ComponentContainer>`、`AppContext::container()`（components_ready / finalize / 启动钩子 / 关闭钩子）——框架只在这些时刻传入引用，拿到引用即处于查询安全窗口内，可放心使用。
-- **仅全局快照入口需自行判断窗口**：`app_container()` 为开区间（安装在 `after_all_ready` 批次后、清空在 `before_destroy` 批次前，批次内改经钩子参数）；`app_config()` 窗口最宽（配置加载完成后 → 组件销毁完成，全生命周期）。
-- **默认事件发布器为开区间**：监听器索引的收集与清空分别发生在发布器自身的 `after_all_ready` / `before_destroy` 回调内，批次内其他组件的分派可用性依赖执行顺序，不可保证。用户自定义 `EventPublisher` 实现不受此窗口约束。
+Boundary differences (by access entry point):
+- **Overall container-query window**: container freeze (before the `after_all_ready` batch) → the `before_destroy` batch (inclusive). After the freeze the registry is entirely read-only, so queries are always safe; before the freeze the assembly phase applies (the registry is writable and not queryable), and once the destruction loop starts the registry is dismantled (queries degrade).
+- **Entry points where the framework passes the reference in need no window check**: the hook parameter `&Arc<ComponentContainer>` of the `after_all_ready` / `before_destroy` batches, and `AppContext::container()` (components_ready / finalize / startup hooks / shutdown hooks) — the framework only passes references in at those moments, so a reference in hand is inside the safe query window and can be used freely.
+- **Only the global snapshot entry points require you to judge the window yourself**: `app_container()` is an open interval (installed after the `after_all_ready` batch, cleared before the `before_destroy` batch; inside the batches, use hook parameters instead); `app_config()` has the widest window (end of configuration loading → end of component destruction, the whole lifecycle).
+- **The default event publisher is an open interval**: the listener index is collected and cleared inside the publisher's own `after_all_ready` / `before_destroy` callbacks, so dispatch availability for other components during those batches depends on execution order and cannot be guaranteed. A user-defined `EventPublisher` implementation is not bound by this window.
 
-### 4. 非 UB 兜底（safe 路径全部安全失败）
+### 4. Non-UB fallbacks (safe paths always fail safely)
 
-| 场景 | 结局 |
+| Scenario | Outcome |
 |---|---|
-| 持组件实例 `Arc` clone 至销毁后 | 销毁时计数校验失败 → **报错暴露** |
-| 持容器/配置 `Arc` clone 至销毁后 | 访问空壳 → 查询安全失败 |
-| 销毁后顺序读快照 | 返回 `None` |
-| 同一进程二次启动 `Application` | 快照安装 panic（fail-fast） |
-| `freeze` 后调用 `get_mut` / TypeId 下转失败 | 返回 `None` |
+| Holding a component instance `Arc` clone past destruction | The count check fails at destruction → **surfaced as an error** |
+| Holding a container/configuration `Arc` clone past destruction | Accesses a hollow shell → queries fail safely |
+| Sequential snapshot reads after destruction | Returns `None` |
+| Starting `Application` a second time in the same process | Snapshot installation panics (fail-fast) |
+| Calling `get_mut` after `freeze` / a TypeId downcast failure | Returns `None` |

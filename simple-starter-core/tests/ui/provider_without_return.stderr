@@ -1,0 +1,5 @@
+error: Component provider function must return a type (e.g., anyhow::Result<T>)
+ --> tests/ui/provider_without_return.rs:6:1
+  |
+6 | fn make_thing() {}
+  | ^^

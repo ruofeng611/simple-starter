@@ -1,7 +1,14 @@
 [package]
 name = "simple-starter-macro"
-version = "3.0.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Procedural macros for simple-starter: component registration, dependency injection, routing, security and scheduling annotations | simple-starter 过程宏集合：组件注册、依赖注入、路由、安全与定时任务注解"
+keywords = ["procedural-macros", "macros", "framework", "di"]
+categories = ["development-tools", "development-tools::procedural-macro-helpers"]
 
 [lib]
 proc-macro = true

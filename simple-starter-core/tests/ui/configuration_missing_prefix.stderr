@@ -1,0 +1,7 @@
+error: #[configuration] requires at least a 'prefix' argument
+ --> tests/ui/configuration_missing_prefix.rs:5:1
+  |
+5 | #[configuration]
+  | ^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the attribute macro `configuration` (in Nightly builds, run with -Z macro-backtrace for more info)

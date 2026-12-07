@@ -1,12 +1,19 @@
 [package]
 name = "simple-starter-security"
-version = "2.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Security plugin for simple-starter: whitelist, user authentication and permission checks | simple-starter 安全插件：白名单放行、用户认证与权限校验"
+keywords = ["security", "authentication", "authorization", "middleware", "axum"]
+categories = ["authentication", "web-programming::http-server"]
 
 [dependencies]
-simple-starter-core = { path = "../simple-starter-core" }
-simple-starter-macro = { path = "../simple-starter-macro" }
-simple-starter-web = { path = "../simple-starter-web" }
+simple-starter-core = { workspace = true }
+simple-starter-macro = { workspace = true }
+simple-starter-web = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 inventory = { workspace = true }

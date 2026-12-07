@@ -2,8 +2,21 @@ use crate::utils::macro_build_util::combine_paths;
 use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::quote;
-use syn::{parse_macro_input, Ident, ImplItem, ItemImpl, LitStr};
+use syn::{Ident, ImplItem, ItemImpl, LitStr, parse_macro_input};
 
+/// Implements the core logic of the `#[rest_controller]` macro.
+///
+/// # Behavior
+/// 1. Parse the base path argument (such as `#[rest_controller("/api")]`).
+/// 2. Scan every method in the impl block and detect routing macros such as `#[get_mapping]` and `#[post_mapping]` (they only act as markers and are not removed).
+/// 3. For methods marked by a mapping macro:
+///    - Rewrite the Axum extractor parameters of the original method into bare types (such as `Path(id): Path<i64>` → `id: i64`).
+///    - Generate the corresponding Axum route handler, keeping the parameters in their original extractor form.
+///    - Leave the original method untouched; the generated handler wraps its return value in `Json<T>` automatically.
+/// 4. Leave methods not marked by a mapping macro untouched, without any modification.
+///
+/// ---
+///
 /// 实现 `#[rest_controller]` 宏的核心逻辑。
 ///
 /// # 功能
@@ -102,16 +115,12 @@ pub(crate) fn rest_controller_macro(args: TokenStream, input: TokenStream) -> To
 
                         // 生成调用表达式（提取内部值）
                         if let syn::Pat::TupleStruct(tuple_struct) = pat.as_ref() {
-                            if let Some(first_elem) = tuple_struct.elems.first() {
-                                if let syn::Pat::Ident(pat_ident) = first_elem {
-                                    let ident = &pat_ident.ident;
-                                    param_exprs.push(quote!(#ident));
-                                } else {
-                                    let param_name = Ident::new(&format!("p{}", idx), Span::call_site());
-                                    param_exprs.push(quote!(#param_name));
-                                }
+                            if let Some(syn::Pat::Ident(pat_ident)) = tuple_struct.elems.first() {
+                                let ident = &pat_ident.ident;
+                                param_exprs.push(quote!(#ident));
                             } else {
-                                let param_name = Ident::new(&format!("p{}", idx), Span::call_site());
+                                let param_name =
+                                    Ident::new(&format!("p{}", idx), Span::call_site());
                                 param_exprs.push(quote!(#param_name));
                             }
                         } else if let syn::Pat::Ident(pat_ident) = pat.as_ref() {
@@ -192,6 +201,11 @@ pub(crate) fn rest_controller_macro(args: TokenStream, input: TokenStream) -> To
     TokenStream::from(expanded)
 }
 
+/// Parses the path argument of a mapping macro.
+/// Supports: #[get_mapping("/path")] or #[get_mapping(path = "/path")]
+///
+/// ---
+///
 /// 解析 mapping 宏的路径参数
 /// 支持：#[get_mapping("/path")] 或 #[get_mapping(path = "/path")]
 fn parse_mapping_path(attr: &syn::Attribute) -> String {
@@ -217,39 +231,63 @@ fn parse_mapping_path(attr: &syn::Attribute) -> String {
     }
 }
 
+/// Tries to recognize an Axum extractor type and returns its inner type.
+/// Supported extractors: Path, Query, Json, Form
+///
+/// ---
+///
 /// 尝试识别 Axum 提取器类型，并返回内部类型。
 /// 支持的提取器：Path、Query、Json、Form
 fn try_extract_extractor(ty: &syn::Type) -> Option<syn::Type> {
-    if let syn::Type::Path(type_path) = ty {
-        if let Some(segment) = type_path.path.segments.last() {
-            let name = segment.ident.to_string();
-            if matches!(name.as_str(), "Path" | "Query" | "Json" | "Form") {
-                if let syn::PathArguments::AngleBracketed(args) = &segment.arguments {
-                    if let Some(syn::GenericArgument::Type(inner_ty)) = args.args.first() {
-                        return Some(inner_ty.clone());
-                    }
-                }
-            }
+    if let syn::Type::Path(type_path) = ty
+        && let Some(segment) = type_path.path.segments.last()
+    {
+        let name = segment.ident.to_string();
+        if matches!(name.as_str(), "Path" | "Query" | "Json" | "Form")
+            && let syn::PathArguments::AngleBracketed(args) = &segment.arguments
+            && let Some(syn::GenericArgument::Type(inner_ty)) = args.args.first()
+        {
+            return Some(inner_ty.clone());
         }
     }
     None
 }
 
+/// Tries to extract the inner type from any single-generic type, regardless of its name.
+/// Used for tuple struct destructuring patterns (such as `Path(id): Path<i64>`): any type of the
+/// form `Xxx<T>` is unwrapped.
+///
+/// ---
+///
 /// 尝试从任意单泛型类型中提取内部类型，不限名称。
 /// 用于元组结构体解构模式（如 `Path(id): Path<i64>`），只要类型是 `Xxx<T>` 形式就解包。
 fn try_extract_any_extractor(ty: &syn::Type) -> Option<syn::Type> {
-    if let syn::Type::Path(type_path) = ty {
-        if let Some(segment) = type_path.path.segments.last() {
-            if let syn::PathArguments::AngleBracketed(args) = &segment.arguments {
-                if let Some(syn::GenericArgument::Type(inner_ty)) = args.args.first() {
-                    return Some(inner_ty.clone());
-                }
-            }
-        }
+    if let syn::Type::Path(type_path) = ty
+        && let Some(segment) = type_path.path.segments.last()
+        && let syn::PathArguments::AngleBracketed(args) = &segment.arguments
+        && let Some(syn::GenericArgument::Type(inner_ty)) = args.args.first()
+    {
+        return Some(inner_ty.clone());
     }
     None
 }
 
+/// Rewrites the parameters of a controller method, turning Axum extractor parameters into plain
+/// types.
+///
+/// # Rules
+/// - A tuple struct destructuring pattern (such as `Path(id): Path<i64>`,
+///   `Header(name): Header<String>`) explicitly denotes an extractor, so the inner type is
+///   unwrapped directly regardless of the name.
+/// - An ordinary identifier pattern (such as `payload: Json<CreateUser>`) must be confirmed as a
+///   known extractor through the name whitelist.
+///
+/// For example:
+///   Path(id): Path<i64>          →  id: i64
+///   Json(payload): Json<CreateUser>  →  payload: CreateUser
+///
+/// ---
+///
 /// 重写 controller 方法的参数，将 Axum 提取器参数改为直接类型。
 ///
 /// # 规则
@@ -267,14 +305,13 @@ fn rewrite_method_params(method: &mut syn::ImplItemFn) {
                 // 元组结构体模式如 Path(id): Path<i64>、Header(name): Header<String>
                 // 这种解构写法明确就是提取器，不限名称，直接解包
                 syn::Pat::TupleStruct(tuple_struct) => {
-                    if let Some(inner_ty) = try_extract_any_extractor(&pat_type.ty) {
-                        if let Some(first_elem) = tuple_struct.elems.first() {
-                            if let syn::Pat::Ident(pat_ident) = first_elem {
-                                let new_pat = syn::Pat::Ident(pat_ident.clone());
-                                pat_type.pat = Box::new(new_pat);
-                                pat_type.ty = Box::new(inner_ty);
-                            }
-                        }
+                    if let Some(inner_ty) = try_extract_any_extractor(&pat_type.ty)
+                        && let Some(first_elem) = tuple_struct.elems.first()
+                        && let syn::Pat::Ident(pat_ident) = first_elem
+                    {
+                        let new_pat = syn::Pat::Ident(pat_ident.clone());
+                        pat_type.pat = Box::new(new_pat);
+                        pat_type.ty = Box::new(inner_ty);
                     }
                 }
                 // 普通标识符模式如 payload: Json<CreateUser>
@@ -290,19 +327,26 @@ fn rewrite_method_params(method: &mut syn::ImplItemFn) {
     }
 }
 
-
-
+/// Extracts the struct name from a type and converts it to snake_case.
+/// For example `TestController` -> `test_controller`
+///
+/// ---
+///
 /// 从类型中提取结构体名，并转为 snake_case。
 /// 例如 `TestController` -> `test_controller`
 fn extract_struct_snake_name(ty: &syn::Type) -> String {
-    if let syn::Type::Path(type_path) = ty {
-        if let Some(segment) = type_path.path.segments.last() {
-            return to_snake_case(&segment.ident.to_string());
-        }
+    if let syn::Type::Path(type_path) = ty
+        && let Some(segment) = type_path.path.segments.last()
+    {
+        return to_snake_case(&segment.ident.to_string());
     }
     "controller".to_string()
 }
 
+/// Converts a PascalCase / CamelCase string into snake_case.
+///
+/// ---
+///
 /// 将 PascalCase / CamelCase 字符串转为 snake_case。
 fn to_snake_case(s: &str) -> String {
     let mut result = String::with_capacity(s.len() + 4);

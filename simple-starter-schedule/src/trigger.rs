@@ -1,3 +1,9 @@
+//! # Trigger Rule
+//!
+//! Parses a cron expression or a fixed interval and yields the next trigger instant in the configured time zone.
+//!
+//! ---
+//!
 //! # 触发规则
 //!
 //! 解析 cron 表达式或固定间隔，并按计算时区给出下一次触发时刻。
@@ -7,14 +13,30 @@ use croner::Cron;
 use croner::parser::{CronParser, Seconds};
 use simple_starter_core::anyhow;
 
+/// Trigger kind.
+///
+/// ---
+///
 /// 触发方式
 enum Trigger {
-    /// cron 表达式（秒级六段）
-    Cron(Cron),
+    /// A cron expression (six-field, second-level; `Cron` is large, so it is boxed to keep the enum small).
+    ///
+    /// ---
+    ///
+    /// cron 表达式（秒级六段；`Cron` 体积大，装箱以缩小枚举尺寸）
+    Cron(Box<Cron>),
+    /// A fixed interval.
+    ///
+    /// ---
+    ///
     /// 固定间隔
     Every(TimeDelta),
 }
 
+/// Trigger rule: the trigger kind plus the time zone used for computation.
+///
+/// ---
+///
 /// 触发规则：触发方式 + 计算时区
 pub(crate) struct Schedule {
     trigger: Trigger,
@@ -22,6 +44,14 @@ pub(crate) struct Schedule {
 }
 
 impl Schedule {
+    /// Parses a trigger rule.
+    ///
+    /// A cron expression and a fixed interval are mutually exclusive and exactly one of them must be provided; the
+    /// expression is attributed to the concrete job through `job_name` so that configuration errors are easy to
+    /// locate at startup.
+    ///
+    /// ---
+    ///
     /// 解析触发规则
     ///
     /// cron 表达式与固定间隔必须且只能提供一个；表达式由 `job_name` 归属到具体任务，
@@ -39,7 +69,7 @@ impl Schedule {
             (None, None) => anyhow::bail!(
                 "Scheduled job [{job_name}] declares neither `expr` nor `every`; exactly one is required"
             ),
-            (Some(expr), None) => Trigger::Cron(
+            (Some(expr), None) => Trigger::Cron(Box::new(
                 CronParser::builder()
                     .seconds(Seconds::Required)
                     .dom_and_dow(true)
@@ -50,7 +80,7 @@ impl Schedule {
                             "Scheduled job [{job_name}]: invalid cron expression '{expr}': {e}"
                         )
                     })?,
-            ),
+            )),
             (None, Some(every)) => Trigger::Every(parse_interval(every).map_err(|e| {
                 anyhow::anyhow!("Scheduled job [{job_name}]: invalid interval '{every}': {e}")
             })?),
@@ -59,6 +89,10 @@ impl Schedule {
         Ok(Self { trigger, offset })
     }
 
+    /// Computes the first trigger instant strictly after `from`.
+    ///
+    /// ---
+    ///
     /// 计算 `from` 之后的首次触发时刻（严格晚于 `from`）
     pub(crate) fn next_after(&self, from: DateTime<Utc>) -> anyhow::Result<DateTime<Utc>> {
         match &self.trigger {
@@ -73,6 +107,12 @@ impl Schedule {
     }
 }
 
+/// Parses a fixed interval.
+///
+/// Accepts an integer with an `s` / `m` / `h` / `d` suffix, such as `"30s"`, `"5m"`, `"2h"`.
+///
+/// ---
+///
 /// 解析固定间隔
 ///
 /// 支持 `s` / `m` / `h` / `d` 后缀的整数写法，如 `"30s"`、`"5m"`、`"2h"`。

@@ -1,3 +1,11 @@
+//! # Internal utilities (framework-private helper functions)
+//!
+//! Pure functions shared by the assembly flows: configuration merging, registration
+//! index construction, short type names and cycle detection.
+//! All of them are `pub(crate)` and are not exposed publicly.
+//!
+//! ---
+//!
 //! # 内部工具（框架私有辅助函数）
 //!
 //! 各装配流程共用的纯函数：配置合并、注册索引构建、类型短名、环检测。
@@ -10,6 +18,13 @@ use std::fmt::Display;
 use std::hash::Hash;
 use toml::Value;
 
+/// Deeply merges TOML values
+///
+/// Overlays the configuration in `overlay` onto `base`. If both are tables, they are
+/// merged recursively.
+///
+/// ---
+///
 /// 深度合并 TOML 值
 ///
 /// 将 `overlay` 中的配置覆盖到 `base` 上。如果两者都是 Table，则递归合并。
@@ -33,6 +48,14 @@ pub(crate) fn merge_toml_values(mut base: Value, overlay: Value) -> Value {
     }
 }
 
+/// Builds the trait implementation index: trait_type_id → all implementing concrete types
+///
+/// Walks every `TraitImplRegistration` collected by inventory and groups the implementing
+/// types by trait. Shared by component loading (trait dependency expansion during graph
+/// construction) and conditional registration (the ConditionContext snapshot).
+///
+/// ---
+///
 /// 构建 trait 实现索引：trait_type_id → 所有实现的具体类型
 ///
 /// 遍历 inventory 全量 `TraitImplRegistration`，按 trait 分组取实现类型。
@@ -48,13 +71,24 @@ pub(crate) fn build_trait_impl_index() -> HashMap<TypeId, Vec<TypeId>> {
     index
 }
 
+/// Builds the implementation-type registration index: impl_type_id → matching trait
+/// implementation registrations (one-to-many)
+///
+/// Walks every `TraitImplRegistration` collected by inventory and groups the registrations
+/// by implementing type (including the accessor). It lets `populate_trait_obj_cache` query
+/// directly by component concrete type instead of linearly scanning all registrations each
+/// time. One component type may register several trait implementations, hence a list per
+/// type.
+///
+/// ---
+///
 /// 构建实现类型注册索引：impl_type_id → 匹配的 trait 实现注册列表（一对多）
 ///
 /// 遍历 inventory 全量 `TraitImplRegistration`，按实现类型分组保留注册项
 /// （含 accessor）。供 `populate_trait_obj_cache` 按组件具体类型直接查询，
 /// 替代每次对全量注册的线性扫描。一个组件类型可注册多个 trait 实现，故值为列表。
-pub(crate) fn build_impl_registration_index(
-) -> HashMap<TypeId, Vec<&'static TraitImplRegistration>> {
+pub(crate) fn build_impl_registration_index() -> HashMap<TypeId, Vec<&'static TraitImplRegistration>>
+{
     let mut index: HashMap<TypeId, Vec<&'static TraitImplRegistration>> = HashMap::new();
     for reg in inventory::iter::<TraitImplRegistration> {
         index.entry(reg.impl_type_id).or_default().push(reg);
@@ -62,6 +96,18 @@ pub(crate) fn build_impl_registration_index(
     index
 }
 
+/// Scans the container repository to build a component name snapshot and a concrete type index
+///
+/// The component type is taken from the processor itself (`ComponentProcessor::type_id`)
+/// rather than from the repository key, covering all registered components. The snapshot is
+/// precomputed so that dependency expansion during graph construction can query it directly,
+/// avoiding repeated repository scans along the dependency expansion path (the snapshot
+/// semantics match the registration phase). Shared by component loading (the graph index,
+/// called after filtering) and conditional registration (the ConditionContext snapshot,
+/// called before filtering).
+///
+/// ---
+///
 /// 扫描容器仓库构建 组件名快照 + 具体类型索引
 ///
 /// 组件类型取自处理器本身（`ComponentProcessor::type_id`），而非仓库 key。
@@ -82,6 +128,10 @@ pub(crate) fn build_component_indexes(
     (names, type_index)
 }
 
+/// Returns the short name of a type (with the namespace stripped)
+///
+/// ---
+///
 /// 获取类型的简短名称（去掉命名空间）
 pub(crate) fn get_short_type_name<T: ?Sized + 'static>() -> String {
     let full_name = std::any::type_name::<T>();
@@ -92,6 +142,16 @@ pub(crate) fn get_short_type_name<T: ?Sized + 'static>() -> String {
         .to_string()
 }
 
+/// Finds a circular dependency path in the graph
+///
+/// Used to produce a readable error message when the topological sort fails.
+/// Graph edges point from a dependency → its dependents, and the output is reversed into
+/// the **dependency direction** (X -> Y means X depends on Y), matching the injection
+/// declarations in the code one-to-one
+/// (for example, A -> B -> A means A depends on B and B depends on A).
+///
+/// ---
+///
 /// 寻找图中的循环依赖路径
 ///
 /// 用于在拓扑排序失败时，生成易读的错误信息。
@@ -136,6 +196,21 @@ where
     )
 }
 
+/// Cycle search: iterative DFS (a deque simulates the stack, tail-in/tail-out = LIFO)
+///
+/// An explicit stack holds the call frames, avoiding recursion stack overflow on very long
+/// dependency chains.
+/// A stack frame = (current node, index of the next neighbor to inspect): after a frame is
+/// popped, if there are still unchecked neighbors, the index is advanced and the frame is
+/// pushed back together with the neighbor frame; once the neighbors are exhausted the search
+/// backtracks (pops the path and removes the visited mark).
+///
+/// The search travels along the graph edges (dependency → dependent), so the returned cycle
+/// path follows that edge direction; `find_cycle_path` reverses it into the dependency
+/// direction before printing.
+///
+/// ---
+///
 /// 环搜索：迭代式 DFS（双端队列模拟栈，尾进尾出 = 后进先出）
 ///
 /// 显式栈保存调用帧，避免依赖链极长时递归栈溢出。

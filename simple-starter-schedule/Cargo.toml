@@ -1,11 +1,18 @@
 [package]
 name = "simple-starter-schedule"
-version = "1.0.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Scheduling plugin for simple-starter: declarative cron and fixed-interval jobs | simple-starter 定时任务插件：声明式 Cron 与固定间隔任务"
+keywords = ["cron", "scheduler", "async", "tokio", "plugin"]
+categories = ["asynchronous", "development-tools"]
 
 [dependencies]
-simple-starter-core = { path = "../simple-starter-core" }
-simple-starter-macro = { path = "../simple-starter-macro" }
+simple-starter-core = { workspace = true }
+simple-starter-macro = { workspace = true }
 serde = { workspace = true }
 toml = { workspace = true }
 tokio = { workspace = true }

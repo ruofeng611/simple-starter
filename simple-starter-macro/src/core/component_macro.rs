@@ -1,15 +1,20 @@
 use crate::utils::macro_build_util::{
-    get_arc_inner_type, get_dyn_trait_in_arc, get_dyn_trait_in_vec_arc,
-    is_arc_dyn_trait, is_vec_arc_dyn_trait, parse_and_strip_inject, trait_object_to_type,
+    get_arc_inner_type, get_dyn_trait_in_arc, get_dyn_trait_in_vec_arc, is_arc_dyn_trait,
+    is_vec_arc_dyn_trait, parse_and_strip_inject, trait_object_to_type,
 };
 use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::quote;
 use syn::parse::Parser;
-use syn::{
-    Data, DeriveInput, Ident, LitStr, parse_macro_input, spanned::Spanned,
-};
+use syn::{Data, DeriveInput, Ident, LitStr, parse_macro_input, spanned::Spanned};
 
+/// Entry point of the `#[component]` macro: it only applies to structs.
+///
+/// Registers the struct with the dependency injection container and generates the complete
+/// lifecycle management code (create/init/destroy) together with the dependency injection code.
+///
+/// ---
+///
 /// `#[component]` 宏入口：仅作用于 struct。
 ///
 /// 将结构体注册到依赖注入容器中，生成完整的生命周期管理代码
@@ -22,6 +27,16 @@ pub(crate) fn component_macro(args: TokenStream, input: TokenStream) -> TokenStr
 // #[component] on struct（含 trait object 注入支持）
 // =============================================================================
 
+/// Handles the core logic of `#[component]` applied to a struct.
+///
+/// # Behavior
+/// 1. Parses the component configuration (name, init method, destroy method).
+/// 2. Scans the struct fields and handles `#[inject]` dependency injection (including trait object support).
+/// 3. Generates the constructor closure (Constructor), which assembles dependencies automatically.
+/// 4. Registers the component metadata through `inventory`.
+///
+/// ---
+///
 /// 处理 `#[component]` 作用于 struct 的核心逻辑。
 ///
 /// # 功能
@@ -33,7 +48,8 @@ fn component_on_struct(args: TokenStream, input: TokenStream) -> TokenStream {
     let mut ast = parse_macro_input!(input as DeriveInput);
 
     // 1. 解析宏参数
-    let (component_name, init_method, destroy_method, condition) = match parse_component_args(args) {
+    let (component_name, init_method, destroy_method, condition) = match parse_component_args(args)
+    {
         Ok(args) => args,
         Err(err) => return err.to_compile_error().into(),
     };
@@ -79,13 +95,13 @@ fn component_on_struct(args: TokenStream, input: TokenStream) -> TokenStream {
                     let trait_obj = get_dyn_trait_in_vec_arc(&field.ty).unwrap();
                     let trait_type = trait_object_to_type(trait_obj);
                     // 生成 TypeId 表达式（const fn，static 初始化中直接求值）。trait_type 已是 Type::TraitObject，无需再加 dyn 前缀
-                    trait_dependency_type_ids.push(quote! { ::std::any::TypeId::of::<#trait_type>() });
+                    trait_dependency_type_ids
+                        .push(quote! { ::std::any::TypeId::of::<#trait_type>() });
 
                     let retrieval = quote! {
                         container.get_components_by_trait::<#trait_type>()?
                     };
                     field_injections.push(quote! { #field_ident: #retrieval });
-
                 } else if is_arc_dyn_trait(&field.ty) {
                     // Arc<dyn Trait> → 按 trait 获取唯一实现
                     let trait_obj = get_dyn_trait_in_arc(&field.ty).unwrap();
@@ -101,12 +117,12 @@ fn component_on_struct(args: TokenStream, input: TokenStream) -> TokenStream {
                     } else {
                         // 按 trait 注入：依赖所有实现，通过 TypeId 解析
                         // trait_type 已是 Type::TraitObject，无需再加 dyn 前缀
-                        trait_dependency_type_ids.push(quote! { ::std::any::TypeId::of::<#trait_type>() });
+                        trait_dependency_type_ids
+                            .push(quote! { ::std::any::TypeId::of::<#trait_type>() });
                         field_injections.push(quote! {
                             #field_ident: container.get_component_by_trait::<#trait_type>()?
                         });
                     }
-
                 } else {
                     // 普通类型 Arc<T>
                     let inner_type = match get_arc_inner_type(&field.ty) {
@@ -130,7 +146,8 @@ fn component_on_struct(args: TokenStream, input: TokenStream) -> TokenStream {
                             container.get_component_by_name::<#inner_type, _>(#name)?
                         }
                     } else {
-                        type_dependency_type_ids.push(quote! { ::std::any::TypeId::of::<#inner_type>() });
+                        type_dependency_type_ids
+                            .push(quote! { ::std::any::TypeId::of::<#inner_type>() });
                         quote! {
                             container.get_component::<#inner_type>()?
                         }
@@ -146,8 +163,8 @@ fn component_on_struct(args: TokenStream, input: TokenStream) -> TokenStream {
                 ast.span(),
                 "#[component] only supports structs with named fields or unit structs",
             )
-                .to_compile_error()
-                .into();
+            .to_compile_error()
+            .into();
         }
     } else {
         return syn::Error::new(ast.span(), "#[component] can only be used on structs")
@@ -241,14 +258,32 @@ fn component_on_struct(args: TokenStream, input: TokenStream) -> TokenStream {
     output.into()
 }
 
+/// Parsed result of the component macro arguments: (name, init_method, destroy_method, condition)
+///
+/// ---
+///
+/// 组件宏参数解析结果：(name, init_method, destroy_method, condition)
+type ComponentArgs = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<syn::Expr>,
+);
+
+/// Parses the component macro arguments.
+/// Supported forms:
+/// - `#[component]`
+/// - `#[component("name")]`
+/// - `#[component(name="...", init_method="...", destroy_method="...", condition=...)]`
+///
+/// ---
+///
 /// 解析组件宏参数
 /// 支持格式：
 /// - `#[component]`
 /// - `#[component("name")]`
 /// - `#[component(name="...", init_method="...", destroy_method="...", condition=...)]`
-fn parse_component_args(
-    args: TokenStream,
-) -> syn::Result<(Option<String>, Option<String>, Option<String>, Option<syn::Expr>)> {
+fn parse_component_args(args: TokenStream) -> syn::Result<ComponentArgs> {
     let mut name = None;
     let mut init_method = None;
     let mut destroy_method = None;

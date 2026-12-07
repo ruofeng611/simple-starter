@@ -1,8 +1,20 @@
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{parse_macro_input, ItemFn, ReturnType};
 use syn::spanned::Spanned;
+use syn::{ItemFn, ReturnType, parse_macro_input};
 
+/// Implements the core logic of the `#[json_response]` macro.
+///
+/// # Behavior
+/// Turns a plain `async fn() -> T` into an axum-compatible handler `async fn() -> Json<T>`.
+///
+/// # Steps
+/// 1. Verify that the function is async.
+/// 2. Extract the original return type `T`.
+/// 3. Generate a wrapper function that calls the original logic and wraps the result in `Json()`.
+///
+/// ---
+///
 /// 实现 `#[json_response]` 宏的核心逻辑。
 ///
 /// # 功能
@@ -24,21 +36,19 @@ pub(crate) fn json_response_macro(_args: TokenStream, input: TokenStream) -> Tok
 
     // 2. 验证约束
     // 必须是 async 函数
-    if !sig.asyncness.is_some() {
-        return syn::Error::new_spanned(
-            &sig.fn_token,
-            "json_response handler must be async"
-        ).to_compile_error().into();
+    if sig.asyncness.is_none() {
+        return syn::Error::new_spanned(sig.fn_token, "json_response handler must be async")
+            .to_compile_error()
+            .into();
     }
 
     // 必须有显式返回类型（不能是 ()）
     let original_ret_ty = match &sig.output {
         ReturnType::Default => {
             let span = sig.paren_token.span.span();
-            return syn::Error::new(
-                span,
-                "json_response handler must have a return type"
-            ).to_compile_error().into();
+            return syn::Error::new(span, "json_response handler must have a return type")
+                .to_compile_error()
+                .into();
         }
         ReturnType::Type(_, ty) => ty,
     };

@@ -1,43 +1,51 @@
 # simple-starter-web
 
-`simple-starter-web` 是 simple-starter 的 **Web 插件模块**：集成 Axum 框架，提供路由自动收集、REST 控制器、统一 JSON 响应与监听器扩展，并重导出全部 Web 宏。
+English | [简体中文](README.zh-CN.md)
 
-## 一、基本原理
+> **Experimental status and the unsafe boundary**
+>
+> - This is a 0.x experimental release; the public API may change in breaking ways.
+> - Trait injection reconstructs `Arc<dyn Trait>` by recording the vtable and data pointer at the moment of trait object coercion, and it therefore relies on the current Rust fat-pointer layout. That layout is neither a language guarantee nor a stable ABI; run the test suite before upgrading the compiler.
+> - A reconstructed vtable is valid only within the current process and must never be persisted or passed across processes.
 
-### 1. 分布式路由自动收集
+`simple-starter-web` is the **Web plugin module** of simple-starter: it integrates the Axum framework, provides automatic route collection, REST controllers, a unified JSON response and listener extension points, and re-exports all Web macros.
 
-路由定义分散在各模块的 Controller 中，启动时**自动收集聚合**，无需在 `main` 集中挂载：
+## I. Basic Principles
 
-1. 路由宏（`#[get]`、`#[rest_controller]` 等）在编译期把 handler 包装为 `RouteFactory`（`fn(&ComponentContainer) -> Router`，路由构建时查询 `State` 组件），通过 `inventory` 静态收集。
-2. `WebPlugin::finalize` 阶段消费 `WebExtensionRegistry`，注册延迟构建的后台任务。
-3. 服务启动时（`build_and_serve`）遍历 inventory 中全部 `RouteFactory`，`router.merge(...)` 合并为完整 Router。
+### 1. Automatic collection of distributed routes
 
-### 2. 分层构建
+Route definitions live scattered across the controllers of individual modules and are **collected and aggregated automatically** at startup, so `main` never has to mount them centrally:
 
-最终 Router 按固定顺序分层构建（`build_and_serve`）：
+1. The route macros (`#[get]`, `#[rest_controller]`, etc.) wrap handlers into a `RouteFactory` (`fn(&ComponentContainer) -> Router`; building a route looks up the `State` component) at compile time and collect them statically through `inventory`.
+2. `WebPlugin::finalize` consumes the `WebExtensionRegistry` and registers the background task that builds the routes lazily.
+3. When the server starts (`build_and_serve`), it walks every `RouteFactory` in the inventory and merges them into a complete Router with `router.merge(...)`.
 
-1. 合并自动收集与手动注册的路由
-2. 应用路由修改器（扩展点）
-3. 挂载 `base_path`（如 `/api`）
-4. 应用外部中间件（业务层，扩展点）
-5. 应用框架自带 `TraceLayer`（日志追踪，`logger.level` 控制级别）
-6. 构建监听器（`TcpListenerFactory`，可自定义 TLS/UDS）
-7. 启动 `axum::serve`，优雅退出监听 `CancellationToken`
+### 2. Layered construction
 
-### 3. 插件生命周期
+The final Router is built in a fixed order (`build_and_serve`):
 
-| 周期 | 行为 |
+1. Merge automatically collected routes with manually registered ones
+2. Apply route modifiers (extension point)
+3. Mount `base_path` (e.g. `/api`)
+4. Apply external middleware (business layer, extension point)
+5. Apply the framework's built-in `TraceLayer` (log tracing; the level is controlled by `logger.level`)
+6. Build the listener (`TcpListenerFactory`; TLS/UDS can be customized)
+7. Start `axum::serve` and listen on the `CancellationToken` for graceful shutdown
+
+### 3. Plugin lifecycle
+
+| Phase | Behavior |
 |---|---|
-| `assemble` | 创建 `WebExtensionRegistry` 并移入扩展存储（`Extensions`），供其他插件注册中间件、路由修改器 |
-| `finalize` | 所有组件就绪后：加载 `web` 配置、取出注册表、从组件仓库获取 `TcpListenerFactory`、注册服务后台任务 |
+| `assemble` | Creates the `WebExtensionRegistry` and moves it into extension storage (`Extensions`) so other plugins can register middleware and route modifiers |
+| `finalize` | Once every component is ready: loads the `web` configuration, takes the registry out, obtains the `TcpListenerFactory` from the component container, and registers the server background task |
 
-### 4. Controller 参数重写原理
+### 4. How controller parameters are rewritten
 
-`#[rest_controller]` 把方法**改写为两段**：原方法保留（Axum 提取器参数重写为裸类型，如 `Path(id): Path<i64>` → `id: i64`），另生成一个路由 handler（保留提取器参数形式）负责从 `State<Arc<Controller>>` 取组件并调用原方法，返回值自动用 `Json<T>` 包裹。
+`#[rest_controller]` rewrites a method into two halves: the original method is kept (its Axum extractor parameters are rewritten to bare types, e.g. `Path(id): Path<i64>` → `id: i64`), and a separate route handler is generated (keeping the extractor parameter form) that pulls the component out of `State<Arc<Controller>>`, calls the original method, and wraps the return value in `Json<T>` automatically.
 
-## 二、导出的用户可用组件与宏
+## II. Exported User-Facing Components and Macros
 
-### 1. WebPlugin（插件入口）
+### 1. WebPlugin (the plugin entry point)
 
 ```rust
 use simple_starter_core::Application;
@@ -54,17 +62,17 @@ fn main() {
 }
 ```
 
-| 方法 | 说明 |
+| Method | Description |
 |---|---|
-| `new()` | 创建插件 |
-| `add_manual_router_factory(f)` | 手动挂载动态构建的路由（自动收集之外的补充） |
-| `add_router_modifier(f)` | 注册路由修改器（所有路由合并后、`base_path` 前调用） |
-| `add_middleware(f)` | 注册中间件（`base_path` 后、框架 `TraceLayer` 前执行） |
-| `set_server_scheme(s)` | 设置协议前缀（如 `"https"`，影响启动日志） |
+| `new()` | Creates the plugin |
+| `add_manual_router_factory(f)` | Manually mounts a dynamically built route (a supplement to automatic collection) |
+| `add_router_modifier(f)` | Registers a route modifier (invoked after all routes are merged and before `base_path`) |
+| `add_middleware(f)` | Registers middleware (runs after `base_path`, before the framework `TraceLayer`) |
+| `set_server_scheme(s)` | Sets the protocol prefix (e.g. `"https"`; affects the startup log) |
 
-### 2. 自由函数路由宏：`#[get]` / `#[post]` / `#[put]` / `#[delete]`
+### 2. Free-function route macros: `#[get]` / `#[post]` / `#[put]` / `#[delete]`
 
-参数支持简写 `#[get("/path")]` 与键值 `#[get(path = "/path", state = expr)]`：
+Arguments accept both the shorthand `#[get("/path")]` and the key-value form `#[get(path = "/path", state = expr)]`:
 
 ```rust
 #[get(
@@ -74,24 +82,24 @@ fn main() {
         .get_component::<StudentService>()
         .expect("StudentService component must be registered")
 )]
-#[json_response]  // 自动将返回值包装为 Json
+#[json_response]  // automatically wraps the return value in Json
 async fn get_student_name(
     axum::extract::Path(id): axum::extract::Path<i64>,
     State(student_service): State<Arc<StudentService>>,
 ) -> JsonResponse {
-    json_response_wrap!(function_name = "根据学生id获取学生姓名", {
+    json_response_wrap!(function_name = "get student name by student id", {
         if id == 0 {
-            return Err(SimpleAppWebError::new(400, "无效的学生id"));
+            return Err(SimpleAppWebError::new(400, "invalid student id"));
         }
         Ok(student_service.get_student_name(id).await
-            .ok_or_else(|| SimpleAppWebError::new(404, "未找到该id相关的学生姓名"))?)
+            .ok_or_else(|| SimpleAppWebError::new(404, "no student name found for this id"))?)
     })
 }
 ```
 
-### 3. REST 控制器宏：`#[rest_controller]` + `*_mapping`
+### 3. REST controller macros: `#[rest_controller]` + `*_mapping`
 
-`#[rest_controller("/api")]` 声明基础路径；方法级 `#[get_mapping]` / `#[post_mapping]` / `#[put_mapping]` / `#[delete_mapping]` 标记路由（路径参数简写或键值均可）。Controller 本身是组件，可注入依赖：
+`#[rest_controller("/api")]` declares the base path; the method-level `#[get_mapping]` / `#[post_mapping]` / `#[put_mapping]` / `#[delete_mapping]` attributes mark routes (the path argument accepts either the shorthand or the key-value form). A controller is itself a component, so dependencies can be injected into it:
 
 ```rust
 #[component]
@@ -107,7 +115,7 @@ impl TestController {
         &self,
         extract::Json(student): extract::Json<StudentDto>,
     ) -> JsonResponse {
-        json_response_wrap!(function_name = "添加学生", {
+        json_response_wrap!(function_name = "add student", {
             self.student_service.add(student).await?;
             Ok(())
         })
@@ -115,37 +123,37 @@ impl TestController {
 }
 ```
 
-### 4. `#[json_response]` 宏
+### 4. The `#[json_response]` macro
 
-作用于 `async fn`，把返回类型 `T` 自动包装为 `axum::Json<T>`，省去手动包裹。
+Applies to an `async fn` and wraps the return type `T` in `axum::Json<T>` automatically, so no manual wrapping is needed.
 
-### 5. `JsonResponse` 与 `json_response_wrap!` 宏
+### 5. `JsonResponse` and the `json_response_wrap!` macro
 
-`JsonResponse` 是标准响应结构（`{ code, message, service_name, function_name, data }`，camelCase 序列化）。`json_response_wrap!` 执行异步代码块并把 `Result<T, SimpleAppWebError>` 转换为 `JsonResponse`：
+`JsonResponse` is the standard response structure (`{ code, message, service_name, function_name, data }`, serialized in camelCase). `json_response_wrap!` runs an async block and converts its `Result<T, SimpleAppWebError>` into a `JsonResponse`:
 
-- 成功：`code`/`message` 使用宏参数（默认 200 / "操作成功"），`data` 序列化业务返回值
-- 失败：使用 `SimpleAppWebError` 自带的 `code`/`message`/`data`，自动记录错误链日志
+- Success: `code`/`message` come from the macro arguments (200 / "operation succeeded" by default), and `data` serializes the business return value
+- Failure: the `code`/`message`/`data` carried by `SimpleAppWebError` are used, and the error chain is logged automatically
 
-支持模式：`json_response_wrap!(code = ..., message = ..., function_name = ..., { ... })`（任意组合）。
+Supported forms: `json_response_wrap!(code = ..., message = ..., function_name = ..., { ... })` (any combination).
 
-### 6. `SimpleAppWebError`（业务错误）
+### 6. `SimpleAppWebError` (business errors)
 
 ```rust
-SimpleAppWebError::new(400, "无效的学生id")
+SimpleAppWebError::new(400, "invalid student id")
     .with_data(json!({ "field": "id" }))
     .with_source(io_error);
 ```
 
-- `new(code, message)`：创建基础错误
-- `with_data(serializable)`：附加业务数据（进入响应 `data` 字段）
-- `with_source(err)`：关联底层错误（仅服务端日志，不返回前端）
-- 任意 `std::error::Error` 经 `From` 自动转换为 500"服务器内部错误"
+- `new(code, message)`: creates a base error
+- `with_data(serializable)`: attaches business data (lands in the response `data` field)
+- `with_source(err)`: associates the underlying error (server-side logging only, never returned to clients)
+- Any `std::error::Error` is converted by `From` into a 500 "internal server error"
 
-### 7. 扩展点
+### 7. Extension points
 
-#### TcpListenerFactory（监听器扩展）
+#### TcpListenerFactory (listener extension)
 
-默认实现直连 TCP 绑定。实现该 trait 并注册组件即可覆盖（默认实现带条件注册，用户提供实现时自动退位）：
+The default implementation binds plain TCP. Implement this trait and register it as a component to override it (the default implementation is conditionally registered and steps aside as soon as a user-provided implementation exists):
 
 ```rust
 #[simple_starter_core::component]
@@ -155,15 +163,15 @@ pub struct TlsListenerFactory;
 #[async_trait::async_trait]
 impl TcpListenerFactory for TlsListenerFactory {
     async fn bind(&self, host: &str, port: u16) -> simple_starter_core::anyhow::Result<TcpListener> {
-        // 在此构建 TLS / UDS 监听器
+        // build the TLS / UDS listener here
         todo!()
     }
 }
 ```
 
-#### WebExtensionRegistry（路由/中间件扩展）
+#### WebExtensionRegistry (route/middleware extension)
 
-供其他插件在 `assemble` 阶段经扩展存储（`assemble` 参数）获取并注册扩展：
+Lets other plugins obtain the registry from extension storage (the `assemble` parameter) and register extensions during the `assemble` phase:
 
 ```rust
 async fn assemble(&mut self, extensions: &mut simple_starter_core::Extensions) -> anyhow::Result<()> {
@@ -173,9 +181,9 @@ async fn assemble(&mut self, extensions: &mut simple_starter_core::Extensions) -
 }
 ```
 
-## 三、组合使用示例
+## III. Combined Usage Example
 
-以下示例串联组件、REST 控制器与统一响应（`UserContext` 由 security 中间件注入）：
+The following example ties components, a REST controller and the unified response together (`UserContext` is injected by the security middleware):
 
 ```rust
 use simple_starter_core::{component, inject, Application};
@@ -199,7 +207,7 @@ struct StudentController {
 impl StudentController {
     #[post_mapping("/student/add")]
     async fn add_student(&self, extract::Json(student): extract::Json<StudentDto>) -> JsonResponse {
-        json_response_wrap!(function_name = "添加学生", {
+        json_response_wrap!(function_name = "add student", {
             self.student_service.add(&student.name).await?;
             Ok(())
         })
@@ -217,12 +225,12 @@ fn main() {
 }
 ```
 
-## 四、配置项（`[web]` 节点）
+## IV. Configuration Options (the `[web]` node)
 
 ```toml
 [web]
-port = 8080                 # 监听端口
-binding = "0.0.0.0"         # 绑定地址
-base_path = "/api"          # 全局路径前缀（可选，所有路由挂载其下）
-log_include_headers = false # 是否在 Trace 日志中记录请求/响应头
+port = 8080                 # listen port
+binding = "0.0.0.0"         # bind address
+base_path = "/api"          # global path prefix (optional; every route is mounted beneath it)
+log_include_headers = false # whether to record request/response headers in Trace logs
 ```

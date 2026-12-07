@@ -1,47 +1,55 @@
 # simple-starter-security
 
-`simple-starter-security` 是 simple-starter 的**安全插件模块**：提供编译期资源收集、运行时白名单放行、用户认证与权限校验能力，以 Axum 中间件形式集成到 Web 服务，并重导出全部安全宏。
+English | [简体中文](README.zh-CN.md)
 
-## 一、基本原理
+> **Experimental status and unsafe boundaries**
+>
+> - This is a 0.x experimental release; the public API may change in breaking ways.
+> - Trait injection reconstructs `Arc<dyn Trait>` by recording the vtable and the data pointer at the moment of trait object coercion, which relies on the current fat-pointer layout of Rust. That layout is neither a language-standard guarantee nor a stable ABI — run the tests before upgrading the compiler.
+> - A reconstructed vtable is valid only inside the current process; it must never be persisted or passed across processes.
 
-### 1. 编译期资源收集
+`simple-starter-security` is the **security plugin module** of simple-starter: it provides compile-time resource collection, runtime whitelist bypass, user authentication and permission checks, integrates into the Web service as Axum middleware, and re-exports every security macro.
 
-安全资源（接口的权限元数据）在**编译期**通过 `inventory` 静态收集：
+## I. How it works
 
-1. `#[security]` / `#[security_controller]` + `#[security_resource]` 宏展开为 `ResourceEntry`（`path_pattern` + `resource_id` + `resource_name` + 模块信息）并 `submit!` 注册。
-2. `SecurityPlugin::components_ready` 阶段遍历 inventory 收集全部条目，构建 `path_pattern -> resource_id` 映射表（运行时校验路径唯一性）。
-3. 运行期权限校验时，Axum `MatchedPath` 提供实际匹配的路由模式，直接查表得到 `resource_id`，零反射开销。
+### 1. Compile-time resource collection
 
-### 2. 中间件执行流程
+Security resources (the permission metadata of an endpoint) are collected statically **at compile time** through `inventory`:
 
-安全中间件在业务 handler 之前拦截请求，按序执行：
+1. The `#[security]` / `#[security_controller]` + `#[security_resource]` macros expand into a `ResourceEntry` (`path_pattern` + `resource_id` + `resource_name` + module info) and register it via `submit!`.
+2. During `SecurityPlugin::components_ready`, the plugin walks every collected inventory entry and builds the `path_pattern -> resource_id` map (validating path uniqueness at runtime).
+3. At permission-check time the Axum `MatchedPath` supplies the actually matched route pattern, which is looked up directly in the map to obtain the `resource_id` with zero reflection overhead.
 
-1. 白名单检查：命中白名单直接放行
-2. 解析用户上下文：`UserInfoProvider` 从请求头/令牌解析，失败返回 401
-3. 用户状态检查：禁用或过期返回 403
-4. 权限检查：`MatchedPath` → `resource_id` → `PermissionChecker::check`，不通过返回 403
-5. 放行：把 `UserContext` 附加到 Request extensions（handler 经 `extract::Extension<UserContext>` 获取）
+### 2. Middleware execution flow
 
-### 3. 基础路径拼接
+The security middleware intercepts requests before the business handler and executes, in order:
 
-`BasePathProvider`（默认读 `web.base_path`）提供基础路径，`components_ready` 阶段将其与资源路径拼接（如 `/api` + `/test/student/add`），保证 `MatchedPath` 与资源映射表 key 精确匹配。
+1. Whitelist check: a whitelist hit passes through immediately
+2. User context resolution: `UserInfoProvider` parses it from request headers/tokens; a failure returns 401
+3. User status check: disabled or expired returns 403
+4. Permission check: `MatchedPath` → `resource_id` → `PermissionChecker::check`; a failure returns 403
+5. Pass through: attach `UserContext` to the request extensions (handlers read it via `extract::Extension<UserContext>`)
 
-### 4. 协作接口与覆盖语义
+### 3. Base path concatenation
 
-四个协作接口均通过**组件仓库**获取（trait 对象注入）：
+`BasePathProvider` (which reads `web.base_path` by default) supplies the base path; during the `components_ready` phase it is concatenated with resource paths (e.g. `/api` + `/test/student/add`), so that `MatchedPath` matches the resource map keys exactly.
 
-| 接口 | 默认实现 | 未提供时的行为 |
+### 4. Collaboration interfaces and override semantics
+
+All four collaboration interfaces are obtained from the **component registry** (trait object injection):
+
+| Interface | Default implementation | Behavior when not provided |
 |---|---|---|
-| `UserInfoProvider` | 无 | **拒绝所有请求**（必须由用户提供） |
-| `PermissionChecker` | 有（校验 `resource_ids` 集合） | 自动使用默认实现 |
-| `SecurityErrorHandler` | 有（返回标准 401/403） | 自动使用默认实现 |
-| `BasePathProvider` | 有（读 `web.base_path`） | 自动使用默认实现 |
+| `UserInfoProvider` | none | **rejects every request** (the user must provide one) |
+| `PermissionChecker` | yes (checks the `resource_ids` set) | the default implementation is used automatically |
+| `SecurityErrorHandler` | yes (returns standard 401/403) | the default implementation is used automatically |
+| `BasePathProvider` | yes (reads `web.base_path`) | the default implementation is used automatically |
 
-默认实现以 `on_missing_trait` 条件注册：用户注册自定义实现时自动退位，未注册时生效。
+The default implementations register conditionally through `on_missing_trait`: they step aside as soon as the user registers a custom implementation and take effect otherwise.
 
-## 二、导出的用户可用组件与宏
+## II. Exported components and macros for users
 
-### 1. SecurityPlugin（插件入口）
+### 1. SecurityPlugin (plugin entry point)
 
 ```rust
 use simple_starter_core::Application;
@@ -50,25 +58,25 @@ use simple_starter_web::WebPlugin;
 
 fn main() {
     Application::new()
-        .register_plugin(WebPlugin::new())     // SecurityPlugin 依赖 WebPlugin（自动拓扑排序）
+        .register_plugin(WebPlugin::new())     // SecurityPlugin depends on WebPlugin (topological sort handles it automatically)
         .register_plugin(SecurityPlugin::new()
-            .add_whitelist(Some("GET"), "/health")   // 精确匹配
-            .add_whitelist(None, "/public/*"))       // 前缀匹配，None = 所有方法
+            .add_whitelist(Some("GET"), "/health")   // exact match
+            .add_whitelist(None, "/public/*"))       // prefix match, None = all methods
         .run();
 }
 ```
 
-| 方法 | 说明 |
+| Method | Description |
 |---|---|
-| `new()` | 创建插件 |
-| `add_whitelist(method, path)` | 添加白名单：`method` 为 `None` 匹配所有方法；`path` 以 `/*` 结尾为前缀匹配，否则精确匹配 |
-| `collect_resources()` | 静态方法，获取编译期收集的全部 `ResourceEntry`（任意时刻可调用） |
+| `new()` | creates the plugin |
+| `add_whitelist(method, path)` | adds a whitelist entry: `method` = `None` matches all methods; a `path` ending with `/*` is a prefix match, otherwise an exact match |
+| `collect_resources()` | static method returning every `ResourceEntry` collected at compile time (callable at any time) |
 
-### 2. 安全宏
+### 2. Security macros
 
-#### `#[security_controller]` + `#[security_resource]`（impl 块形式）
+#### `#[security_controller]` + `#[security_resource]` (impl block form)
 
-`#[security_controller]` 必须放在 `#[rest_controller]` **外层**（属性宏执行顺序：外 → 内）；仅显式标记 `#[security_resource]` 的方法才注册资源：
+`#[security_controller]` must be placed **outside** `#[rest_controller]` (attribute macros execute outside → in); only methods explicitly marked with `#[security_resource]` get a resource registered:
 
 ```rust
 use simple_starter_security::{security_controller, security_resource};
@@ -78,15 +86,15 @@ use simple_starter_security::{security_controller, security_resource};
 impl TestController {
     #[post_mapping("/student/add")]
     #[security_resource]
-    pub async fn add_student(&self) -> JsonResponse { /* 受保护资源 */ }
+    pub async fn add_student(&self) -> JsonResponse { /* protected resource */ }
 }
 ```
 
-资源标识默认为 `Controller名::方法名`（如 `TestController::add_student`），可用 `#[security_resource(resource_id = "...", resource_name = "...")]` 覆盖。
+The resource id defaults to `Controller name::method name` (e.g. `TestController::add_student`) and can be overridden with `#[security_resource(resource_id = "...", resource_name = "...")]`.
 
-#### `#[security]`（自由函数形式）
+#### `#[security]` (free function form)
 
-作用于自由函数，必须搭配 `#[get]` / `#[post]` / `#[put]` / `#[delete]` 使用：
+Applies to free functions and must be combined with `#[get]` / `#[post]` / `#[put]` / `#[delete]`:
 
 ```rust
 #[security(resource_id = "student_query", resource_name = "学生查询")]
@@ -95,17 +103,17 @@ impl TestController {
 async fn get_student(axum::extract::Path(id): axum::extract::Path<i64>) -> JsonResponse { /* ... */ }
 ```
 
-### 3. UserContext（用户上下文）
+### 3. UserContext (user context)
 
-由 `UserInfoProvider` 构造，经中间件附加到请求，handler 通过 `extract::Extension<UserContext>` 获取：
+Built by `UserInfoProvider`, attached to the request by the middleware, and read by handlers through `extract::Extension<UserContext>`:
 
 ```rust
 pub struct UserContext {
-    pub user_id: String,                        // 用户唯一标识
-    pub resource_ids: HashSet<String>,          // 拥有的资源标识集合
-    pub is_disabled: bool,                      // 是否被禁用
-    pub expired_at: Option<std::time::SystemTime>, // 过期时间（None = 永不过期）
-    pub extra: Option<serde_json::Value>,       // 业务自定义扩展字段
+    pub user_id: String,                        // unique user identifier
+    pub resource_ids: HashSet<String>,          // set of resource ids the user holds
+    pub is_disabled: bool,                      // whether the user is disabled
+    pub expired_at: Option<std::time::SystemTime>, // expiration time (None = never expires)
+    pub extra: Option<serde_json::Value>,       // business-specific extension fields
 }
 
 impl UserContext {
@@ -115,23 +123,23 @@ impl UserContext {
 }
 ```
 
-### 4. SecurityError（安全错误类型）
+### 4. SecurityError (security error type)
 
-中间件产生的所有错误均经 `SecurityErrorHandler` 精确处理：
+Every error produced by the middleware is handled precisely by `SecurityErrorHandler`:
 
-| 变体 | 场景 |
+| Variant | Scenario |
 |---|---|
-| `UserDisabled { user_id }` | 用户被禁用 |
-| `UserExpired { user_id }` | 会话已过期 |
-| `MatchedPathUnavailable` | 无法获取路由匹配模式 |
-| `ResourceNotFound { pattern }` | 路径未注册对应资源 |
-| `PermissionDenied { user_id, resource_id }` | 权限校验不通过 |
+| `UserDisabled { user_id }` | the user is disabled |
+| `UserExpired { user_id }` | the session has expired |
+| `MatchedPathUnavailable` | the matched route pattern is unavailable |
+| `ResourceNotFound { pattern }` | no resource is registered for the path |
+| `PermissionDenied { user_id, resource_id }` | the permission check failed |
 
-## 三、扩展点（协作接口自定义实现）
+## III. Extension points (custom implementations of the collaboration interfaces)
 
-### 1. UserInfoProvider（必填）
+### 1. UserInfoProvider (required)
 
-无默认实现，必须注册自定义组件（否则所有请求被拒绝）：
+There is no default implementation; a custom component must be registered (otherwise every request is rejected):
 
 ```rust
 #[component]
@@ -153,7 +161,7 @@ impl UserInfoProvider for JwtUserInfoProvider {
 }
 ```
 
-### 2. PermissionChecker（可选，自定义校验逻辑）
+### 2. PermissionChecker (optional, custom check logic)
 
 ```rust
 #[component]
@@ -163,13 +171,13 @@ pub struct MyPermissionChecker;
 #[async_trait::async_trait]
 impl PermissionChecker for MyPermissionChecker {
     async fn check(&self, user_ctx: &UserContext, resource_id: &str) -> bool {
-        // 基于 RBAC / ABAC 的自定义逻辑
+        // custom RBAC / ABAC logic
         user_ctx.has_resource(resource_id)
     }
 }
 ```
 
-### 3. SecurityErrorHandler（可选，自定义错误响应）
+### 3. SecurityErrorHandler (optional, custom error responses)
 
 ```rust
 #[component]
@@ -200,7 +208,7 @@ impl SecurityErrorHandler for JsonSecurityErrorHandler {
 }
 ```
 
-### 4. BasePathProvider（可选，自定义基础路径）
+### 4. BasePathProvider (optional, custom base path)
 
 ```rust
 #[component]
@@ -212,9 +220,9 @@ impl BasePathProvider for FixedBasePathProvider {
 }
 ```
 
-## 四、组合使用示例
+## IV. Combined usage example
 
-以下示例串联用户上下文解析、自定义 JSON 错误响应、受保护资源与启动钩子初始化权限缓存：
+The following example combines user context resolution, a custom JSON error response, protected resources and a startup hook that initializes the permission cache:
 
 ```rust
 use simple_starter_core::{component, injectable, Application, anyhow};
@@ -222,7 +230,7 @@ use simple_starter_security::{SecurityPlugin, UserContext, UserInfoProvider, Sec
 use simple_starter_web::WebPlugin;
 use std::collections::HashSet;
 
-// 1. 自定义用户上下文提供者（从请求头 user-id 解析）
+// 1. Custom user info provider (resolves from the user-id request header)
 #[component]
 pub struct UserInfoProviderImpl;
 #[injectable]
@@ -245,19 +253,19 @@ fn main() {
         .register_plugin(WebPlugin::new())
         .register_plugin(SecurityPlugin::new()
             .add_whitelist(Some("GET"), "/health"))
-        // 启动钩子：组件就绪后初始化权限数据（user_id "1" 拥有全部资源权限）
+        // Startup hook: initialize permission data once components are ready (user_id "1" holds every resource permission)
         .add_startup_hook(|_ctx| async move {
             let resources = SecurityPlugin::collect_resources();
-            // 把全部 resource_id 授权给 user_id "1" ...
+            // grant every resource_id to user_id "1" ...
             Ok(())
         })
         .run();
 }
 ```
 
-## 五、配置项（`[security]` 节点）
+## V. Configuration (`[security]` section)
 
 ```toml
 [security]
-log_warn = true   # 是否打印安全警告日志（用户禁用、资源未找到、权限不足等）
+log_warn = true   # whether to log security warnings (disabled user, resource not found, insufficient permission, etc.)
 ```

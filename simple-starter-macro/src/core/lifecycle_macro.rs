@@ -1,8 +1,23 @@
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::spanned::Spanned;
 use syn::ItemImpl;
+use syn::spanned::Spanned;
 
+/// Handles `#[lifecycle]` applied to an `impl ComponentLifecycle for Type` block.
+///
+/// Verifies that the trait of the impl block is named `ComponentLifecycle`, then generates
+/// `LifecycleRegistration` and submits it to inventory: the accessor safely downcasts the
+/// type-erased component instance to the concrete type and then coerces it forward into
+/// `Arc<dyn ComponentLifecycle>` (isomorphic to the accessor of `#[injectable]`, except that it
+/// returns the trait object directly and needs no vtable disassembly).
+///
+/// The assembly process relies on this to discover container-level lifecycle participants:
+/// after every bean has completed injection and initialization, `after_all_ready` runs in
+/// creation order; before every bean is about to be destroyed, `before_destroy` runs in reverse
+/// batches (both methods have a default empty implementation; override them as needed).
+///
+/// ---
+///
 /// 处理 `#[lifecycle]` 作用于 `impl ComponentLifecycle for Type` 块。
 ///
 /// 验证 impl 的 trait 名为 `ComponentLifecycle`，生成 `LifecycleRegistration`
@@ -27,9 +42,10 @@ pub(crate) fn lifecycle_on_impl(
     })?;
 
     // 验证 trait 名（仅支持 ComponentLifecycle）
-    let trait_segment = trait_path.segments.last().ok_or_else(|| {
-        syn::Error::new(trait_path.span(), "#[lifecycle] requires a trait path")
-    })?;
+    let trait_segment = trait_path
+        .segments
+        .last()
+        .ok_or_else(|| syn::Error::new(trait_path.span(), "#[lifecycle] requires a trait path"))?;
     if trait_segment.ident != "ComponentLifecycle" {
         return Err(syn::Error::new(
             trait_segment.ident.span(),

@@ -1,3 +1,9 @@
+//! Module for handling unified JSON response bodies.
+//!
+//! Defines the standard `JsonResponse` structure and provides a macro that simplifies writing controllers.
+//!
+//! ---
+//!
 //! 统一 JSON 响应体处理模块。
 //!
 //! 定义了标准的 `JsonResponse` 结构，并提供了宏来简化 Controller 的编写。
@@ -8,38 +14,81 @@ use serde_json::Value;
 use simple_starter_core::tracing::{error, warn};
 use std::sync::OnceLock;
 
+/// Service name snapshot (written once by `WebPlugin` from the configuration at startup, read-only during requests)
+///
+/// The component container is not accessible while a request is being handled (the background task holds no container handle),
+/// so the `app.name` configuration is snapshotted here during the plugin's finalize phase.
+///
+/// ---
+///
 /// 服务名快照（启动期由 WebPlugin 从配置写入一次，请求期只读）
 ///
 /// 请求处理期无法访问组件容器（后台任务无容器句柄），
 /// 故在插件 finalize 期将 `app.name` 配置快照到此。
 static SERVICE_NAME: OnceLock<Option<String>> = OnceLock::new();
 
+/// Writes the service name snapshot (called by `WebPlugin` during the finalize phase)
+///
+/// ---
+///
 /// 写入服务名快照（WebPlugin finalize 期调用）
 pub(crate) fn set_service_name(name: Option<String>) {
     let _ = SERVICE_NAME.set(name);
 }
 
+/// Standardized Web API response structure
+///
+/// Follows the common `{ code, message, data }` format.
+///
+/// ---
+///
 /// 标准化 Web API 响应结构
 ///
 /// 遵循 { code, message, data } 的常见格式。
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JsonResponse {
+    /// Business status code
+    ///
+    /// ---
+    ///
     /// 业务状态码
     pub code: i32,
+    /// Prompt message
+    ///
+    /// ---
+    ///
     /// 提示消息
     pub message: String,
+    /// Service name (identifies the service, optional)
+    ///
+    /// ---
+    ///
     /// 服务名称（用于服务标识，可选）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_name: Option<String>,
+    /// Function name (used for debug tracing, optional)
+    ///
+    /// ---
+    ///
     /// 功能名称（用于调试追踪，可选）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub function_name: Option<String>,
+    /// Actual business data
+    ///
+    /// ---
+    ///
     /// 实际业务数据
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
 }
 
+/// Response wrapper macro `json_response_wrap!`
+///
+/// Handles a `Result` automatically inside an Axum handler and produces a `JsonResponse`.
+///
+/// ---
+///
 /// 响应封装宏 `json_response_wrap!`
 ///
 /// 用于在 Axum handler 中自动处理 `Result` 并生成 `JsonResponse`。
@@ -63,6 +112,18 @@ macro_rules! json_response_wrap {
     ($block:block) => {{ $crate::json_response_wrap_impl!(200, "操作成功", None, $block) }};
 }
 
+/// Actual implementation of the `json_response_wrap!` macro.
+///
+/// This macro executes the async block and calls the `process_data` function to build the final `JsonResponse`.
+///
+/// # Parameters
+/// - `$code`: the expected success status code.
+/// - `$msg`: the expected success message.
+/// - `$func_name`: the optional function name.
+/// - `$block`: the code block containing the core business logic; it must return `Result<_, SimpleAppWebError>`.
+///
+/// ---
+///
 /// `json_response_wrap!` 宏的实际实现。
 ///
 /// 此宏负责执行异步代码块，并调用 `process_data` 函数来构造最终的 `JsonResponse`。
@@ -82,6 +143,21 @@ macro_rules! json_response_wrap_impl {
     }};
 }
 
+/// Core processing function that converts a `Result` into a `JsonResponse`.
+///
+/// # Flow
+/// 1. **Success path (`Ok(data)`)**:
+///    - Uses the provided `$code` and `$msg`.
+///    - Attempts to serialize `data` into a `serde_json::Value`.
+///    - If the serialized value is `Value::Null`, the `data` field is set to `None` so that `"data": null` never appears in the JSON.
+/// 2. **Failure path (`Err(err)`)**:
+///    - Uses the `code` and `message` carried by `err` itself.
+///    - Extracts the attached error data from `err` (if any).
+/// 3. **Common fields**:
+///    - `service_name` and `function_name` (if present) are filled into the response.
+///
+/// ---
+///
 /// 核心处理函数，将 `Result` 转换为 `JsonResponse`。
 ///
 /// # 流程说明

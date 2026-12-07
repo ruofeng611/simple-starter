@@ -1,53 +1,61 @@
 # simple-starter
 
-**simple-starter** 是一个模块化的 Rust 应用程序启动框架。它提供一套基于**宏（Macros）**与**依赖注入（DI）**的机制，自动管理组件生命周期、依赖关系、配置加载、Web 路由注册与安全校验，让你专注于业务逻辑的实现。
+English | [简体中文](README.zh-CN.md)
 
-## 主要特性
+> **Experimental status and unsafe boundaries**
+>
+> - This is a 0.x experimental release; the public API may change in breaking ways.
+> - Trait injection reconstructs `Arc<dyn Trait>` by recording the vtable and the data pointer at the moment of trait object coercion, which relies on the current fat-pointer layout of Rust. That layout is neither a language-standard guarantee nor a stable ABI — run the tests before upgrading the compiler.
+> - A reconstructed vtable is valid only inside the current process; it must never be persisted or passed across processes.
 
-- **自动依赖注入**：`#[component]`、`#[provider]`、`#[configuration]` 三种组件注册方式，支持按类型、按名称注入
-- **Trait Object 注入**：`#[injectable]` + `#[inject]` 支持 `Arc<dyn Trait>`（唯一实现）、按名称指定实现、`Vec<Arc<dyn Trait>>`（收集全部实现）
-- **智能生命周期管理**：自动计算组件依赖拓扑，按序 create → init，退出时逆序 destroy
-- **条件注册**：`condition = ComponentCondition::on_missing_trait::<dyn T>()` 实现"默认实现 + 用户覆盖"
-- **分布式路由**：Web 路由分散定义，启动时自动收集聚合，无需集中挂载
-- **声明式定时任务**：`#[cron_job]` / `#[scheduled]` 声明函数或组件方法为定时任务，触发规则可由配置覆盖（由 `simple-starter-schedule` 插件提供）
-- **分层配置系统**：`application.toml` 与多环境 Profile 自动合并
-- **插件系统**：`assemble` / `components_ready` / `finalize` 三阶段生命周期，装配期经扩展存储解耦协作
-- **事件系统**：Spring 风格事件发布/监听，监听器自动收集、按事件类型分桶分派
-- **安全能力**：编译期资源收集、运行时白名单、用户认证与权限校验
+**simple-starter** is a modular startup framework for Rust applications. It provides a mechanism built on **macros** and **dependency injection (DI)** that automatically manages component lifecycles, dependencies, configuration loading, Web route registration and security checks, so that you can focus on implementing business logic.
 
-## 模块导航
+## Key features
 
-| 模块 | 说明 | 文档 |
+- **Automatic dependency injection**: three ways to register a component — `#[component]`, `#[provider]` and `#[configuration]` — with injection by type or by name
+- **Trait object injection**: `#[injectable]` + `#[inject]` support `Arc<dyn Trait>` (the unique implementation), a name-selected implementation, and `Vec<Arc<dyn Trait>>` (collect every implementation)
+- **Smart lifecycle management**: computes the component dependency topology automatically, runs create → init in order, and destroys in reverse order on exit
+- **Conditional registration**: `condition = ComponentCondition::on_missing_trait::<dyn T>()` enables the "default implementation + user override" pattern
+- **Distributed routing**: Web routes are defined where they belong and collected automatically at startup — no central mounting required
+- **Declarative scheduled jobs**: `#[cron_job]` / `#[scheduled]` turn free functions or component methods into scheduled jobs whose triggers can be overridden by configuration (provided by the `simple-starter-schedule` plugin)
+- **Layered configuration system**: `application.toml` merged automatically with multi-environment profiles
+- **Plugin system**: a three-phase `assemble` / `components_ready` / `finalize` lifecycle, with collaboration decoupled through extension storage during assembly
+- **Event system**: Spring-style event publishing and listening; listeners are collected automatically and dispatched in buckets by event type
+- **Security capabilities**: compile-time resource collection, runtime whitelist, user authentication and permission checks
+
+## Module navigation
+
+| Module | Description | Docs |
 |---|---|---|
-| **simple-starter-core** | 运行时核心：组件模型、依赖注入、插件系统、配置管理、事件系统 | [README](./simple-starter-core/README.md) |
-| **simple-starter-macro** | 过程宏集合：组件注册、依赖注入、路由挂载等声明式注解的代码展开 | [README](./simple-starter-macro/README.md) |
-| **simple-starter-web** | Web 插件：Axum 集成、路由自动收集、统一 JSON 响应、监听器扩展 | [README](./simple-starter-web/README.md) |
-| **simple-starter-security** | 安全插件：编译期资源收集、白名单放行、用户认证与权限校验 | [README](./simple-starter-security/README.md) |
-| **simple-starter-schedule** | 定时任务插件：声明式任务注册、触发规则配置化、关闭收编 | [README](./simple-starter-schedule/README.md) |
+| **simple-starter-core** | Runtime core: component model, dependency injection, plugin system, configuration management, event system | [README](./simple-starter-core/README.md) |
+| **simple-starter-macro** | Procedural macro collection: code expansion for declarative annotations such as component registration, dependency injection and route mounting | [README](./simple-starter-macro/README.md) |
+| **simple-starter-web** | Web plugin: Axum integration, automatic route collection, unified JSON responses, listener extensions | [README](./simple-starter-web/README.md) |
+| **simple-starter-security** | Security plugin: compile-time resource collection, whitelist bypass, user authentication and permission checks | [README](./simple-starter-security/README.md) |
+| **simple-starter-schedule** | Scheduled job plugin: declarative job registration, configuration-driven triggers, graceful shutdown | [README](./simple-starter-schedule/README.md) |
 
-## 模块职责与依赖关系
+## Module responsibilities and dependencies
 
 ```
-simple-starter-macro（纯过程宏，不依赖任何模块）
+simple-starter-macro (pure procedural macros, depends on no module)
         ↑
-simple-starter-core（运行时引擎，依赖并重导出核心宏）
+simple-starter-core (runtime engine, depends on and re-exports the core macros)
         ↑
-        ├── simple-starter-web（Axum Web 集成，依赖 core + macro）
-        ├── simple-starter-security（安全中间件，依赖 core + web）
-        └── simple-starter-schedule（定时任务插件，依赖 core + macro）
+        ├── simple-starter-web (Axum Web integration, depends on core + macro)
+        ├── simple-starter-security (security middleware, depends on core + web)
+        └── simple-starter-schedule (scheduled job plugin, depends on core + macro)
 ```
 
-- **simple-starter-core**：框架的核心引擎，不依赖任何业务模块。依赖并重导出核心宏，用户只需依赖 core 即可使用 `#[component]` 等宏。
-- **simple-starter-macro**：纯过程宏 crate，展开代码通过绝对路径（`::simple_starter_core::...`、`::simple_starter_web::...`、`::simple_starter_schedule::...`）引用运行时，自身零依赖。注意：过程宏 crate 只能导出宏，普通类型由各自模块导出。
-- **simple-starter-web**：依赖 core，重导出 Web 相关宏。
-- **simple-starter-security**：依赖 core + web，重导出安全相关宏。
-- **simple-starter-schedule**：依赖 core，重导出定时任务相关宏（`#[cron_job]` / `#[scheduled]`）。
+- **simple-starter-core**: the engine at the heart of the framework; it depends on no business module. It depends on and re-exports the core macros, so depending on core alone is enough to use macros such as `#[component]`.
+- **simple-starter-macro**: a pure procedural macro crate. The code it expands references the runtime through absolute paths (`::simple_starter_core::...`, `::simple_starter_web::...`, `::simple_starter_schedule::...`) and has zero dependencies of its own. Note: a procedural macro crate can only export macros; regular types are exported by their respective modules.
+- **simple-starter-web**: depends on core and re-exports the Web-related macros.
+- **simple-starter-security**: depends on core + web and re-exports the security-related macros.
+- **simple-starter-schedule**: depends on core and re-exports the scheduled job macros (`#[cron_job]` / `#[scheduled]`).
 
-用户侧依赖规则：使用核心能力（组件、DI、事件）只依赖 `simple-starter-core`；使用定时任务依赖 `simple-starter-schedule`；使用 Web 路由宏依赖 `simple-starter-web`；使用安全宏依赖 `simple-starter-security`；均无需直接依赖 `simple-starter-macro`。
+Dependency rules on the user side: depend only on `simple-starter-core` for the core capabilities (components, DI, events); depend on `simple-starter-schedule` for scheduled jobs; depend on `simple-starter-web` for Web route macros; depend on `simple-starter-security` for security macros. None of them requires a direct dependency on `simple-starter-macro`.
 
-## 快速开始
+## Quick start
 
-一个最小 Web 应用：
+A minimal Web application:
 
 ```rust
 use simple_starter_core::{component, inject};
@@ -55,18 +63,18 @@ use simple_starter_core::Application;
 use simple_starter_web::{get_mapping, json_response_wrap, rest_controller, JsonResponse, WebPlugin};
 use std::sync::Arc;
 
-// 业务组件：自动注册、生命周期托管
+// Business component: registered automatically, lifecycle managed by the framework
 #[component]
 struct GreetingService;
 
-// Controller 组件：通过 #[inject] 自动装配依赖
+// Controller component: dependencies assembled automatically via #[inject]
 #[component]
 struct HelloController {
     #[inject]
     greeting: Arc<GreetingService>,
 }
 
-// REST 控制器：impl 块级路由注册
+// REST controller: block-level route registration on the impl block
 #[rest_controller("/api")]
 impl HelloController {
     #[get_mapping("/hello")]
@@ -82,16 +90,16 @@ fn main() {
 }
 ```
 
-> 各模块 README 均内置完整示例（组件注入、trait 对象注入、插件协作、Web 路由、安全校验、事件系统），可参照实现自己的应用。
+> Every module README ships a complete example (component injection, trait object injection, plugin collaboration, Web routing, security checks, event system) that you can follow to build your own application.
 
-## 目录结构
+## Directory layout
 
 ```
 simple-starter/
-├── simple-starter-core/      # 运行时核心（重点模块，见其 README）
-├── simple-starter-macro/     # 过程宏集合
-├── simple-starter-web/       # Web 插件
-├── simple-starter-security/  # 安全插件
-├── simple-starter-schedule/  # 定时任务插件
-└── README.md                 # 本文档（模块导航）
+├── simple-starter-core/      # Runtime core (the key module — see its README)
+├── simple-starter-macro/     # Procedural macro collection
+├── simple-starter-web/       # Web plugin
+├── simple-starter-security/  # Security plugin
+├── simple-starter-schedule/  # Scheduled job plugin
+└── README.md                 # This document (module navigation)
 ```

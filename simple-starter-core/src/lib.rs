@@ -1,4 +1,39 @@
+//! # Application Core Framework
+//!
+//! > **Experimental status and unsafe boundary**
+//! >
+//! > - This is currently a 0.x experimental release; the public API may change in breaking ways.
+//! > - Trait injection relies on the current Rust fat-pointer layout (neither a language-standard promise nor a stable ABI); run the tests before upgrading the compiler.
+//! > - The restored vtable is valid only within the current process; persisting it or passing it across processes is forbidden.
+//!
+//! This crate provides a framework for building complex Rust applications, covering configuration management, the plugin system, the component model, and other core capabilities.
+//! It aims to simplify application startup, lifecycle management, and dependency injection.
+//!
+//! ## Main Features
+//!
+//! - **Unified configuration**: Layered configuration through TOML files. Automatically merges the default configuration, plugin default configuration, the user main configuration (`application.toml`), and the environment profile configuration (`application-dev.toml`).
+//! - **Plugin system**: Defines the `Plugin` trait and supports modular extension of application features. The framework automatically handles inter-plugin dependencies (topological sort) and initialization order.
+//! - **Component model**: Automatic registration based on the `inventory` macro. Supports component dependency injection, lifecycle management (create -> initialize -> destroy), and dependency-based startup ordering.
+//! - **Runtime management**: Wraps the Tokio runtime and automatically chooses a single-threaded or multi-threaded runtime according to configuration. Supports CLI mode and GUI mode where the main loop takes over the main thread.
+//! - **Logging system**: Integrates the `tracing` ecosystem, supports console output and rotating file logs, and is flexibly configurable.
+//!
+//! ## Module Structure
+//!
+//! - `model`: Domain model layer (components, container, plugins, context, conditions, extension storage)
+//! - `loaders`: Assembly process layer (startup-time flows such as configuration loading; component assembly is aggregated with the component model)
+//! - `utils`: Utility layer (public utilities `core_util` and internal utilities `inner_util`)
+//! - `application`: Application orchestration layer (Application startup/shutdown flow)
+//! - `event`: Event system
+//!
+//! ---
+//!
 //! # 应用核心框架
+//!
+//! > **实验性与 unsafe 边界**
+//! >
+//! > - 当前为 0.x 实验性版本，公开 API 可能发生破坏性变更。
+//! > - trait 注入依赖当前 Rust 的胖指针布局（非语言标准承诺，也不是稳定 ABI），升级编译器前请先运行测试。
+//! > - 还原出的 vtable 仅在当前进程内有效，禁止持久化或跨进程传递。
 //!
 //! 本 crate 提供了一个用于构建复杂 Rust 应用程序的框架，包含配置管理、插件系统、组件模型等核心功能。
 //! 旨在简化应用程序的启动流程、生命周期管理和依赖注入。
@@ -25,6 +60,10 @@ extern crate self as simple_starter_core;
 
 // === 内部模块定义 ===
 
+/// Domain model layer (definitions and intrinsic behavior of components, plugins, context, conditions, and extension storage)
+///
+/// ---
+///
 /// 领域模型层（组件/插件/上下文/条件/扩展存储的定义与自身行为）
 mod model {
     pub(crate) mod component;
@@ -34,11 +73,19 @@ mod model {
     pub(crate) mod plugin;
 }
 
+/// Assembly process layer (startup-time flows such as configuration loading)
+///
+/// ---
+///
 /// 装配过程层（配置加载等启动期流程）
 mod loaders {
     pub(crate) mod config_loader;
 }
 
+/// Utility layer (public utilities and internal utilities)
+///
+/// ---
+///
 /// 工具层（公开工具与内部工具）
 mod utils {
     pub(crate) mod assembly_guard;
@@ -47,9 +94,17 @@ mod utils {
     pub(crate) mod inner_util;
 }
 
+/// Main entry logic of the application (application orchestration layer)
+///
+/// ---
+///
 /// 应用程序主入口逻辑（应用编排层）
 mod application;
 
+/// Event system (Spring-style event publication/listening)
+///
+/// ---
+///
 /// 事件系统（Spring 风格事件发布/监听）
 mod event {
     pub mod app_event;
@@ -63,6 +118,14 @@ mod event {
 use std::future::Future;
 use std::pin::Pin;
 
+/// Boxed type for asynchronous futures
+///
+/// Used to return asynchronous tasks from trait objects or dynamic dispatch.
+/// - `Pin<Box<...>>`: a future pinned at a fixed location on the heap.
+/// - `Send`: allows moving across threads.
+///
+/// ---
+///
 /// 异步 Future 的装箱类型
 ///
 /// 用于在 Trait 对象或动态分发中返回异步任务。
@@ -88,8 +151,8 @@ pub use application::Application; // 应用程序启动入口
 pub use model::component::ComponentContainer; // 组件容器（组件查询）
 pub use model::component::ComponentProcessorFactory; // 组件工厂（宏生成使用）
 pub use model::component::ComponentWrapper; // 组件包装器
-pub use model::component::{CreateFn, DestroyFn, InitFn}; // 组件生命周期函数签名（宏生成使用）
 pub use model::component::TraitObjAccessorFn; // trait object 访问器签名（宏生成使用）
+pub use model::component::{CreateFn, DestroyFn, InitFn}; // 组件生命周期函数签名（宏生成使用）
 pub use model::context::AppContext; // 应用上下文（插件就绪/收尾期与钩子的协作面）
 pub use model::context::global_context::{app_config, app_container}; // 全局上下文快照（无上下文传播场景的只读访问点；需 [app] enable_global_snapshot = true）
 pub use model::extensions::Extensions; // 扩展存储（插件 assemble 阶段的唯一协作面）
@@ -105,7 +168,7 @@ pub use model::component::TraitImplRegistration; // trait 实现注册（宏生�
 pub use model::component::TraitObjectEntry; // trait object 缓存条目（宏生成使用）
 
 // 7. 容器级生命周期（全部就绪 / 销毁之前，宏生成使用）
-pub use model::component::{ComponentLifecycle, LifecycleRegistration};
+pub use model::component::{ComponentLifecycle, LifecycleAccessorFn, LifecycleRegistration};
 
 // 8. 条件注册支持
 pub use model::condition::{ComponentCondition, ConditionContext}; // 组件条件声明与评估上下文
@@ -116,6 +179,6 @@ pub use utils::core_util::LogExpectExt; // 扩展 Result/Option 的 log_expect �
 pub use utils::core_util::TomlConfigError; // 配置读取错误
 
 // 10. 事件系统
-pub use event::app_event::{AppEvent, EventListenerRegistration}; // 事件标记 trait 与监听器注册（宏生成使用）
+pub use event::app_event::{AppEvent, EventAdapterFn, EventListenerRegistration}; // 事件标记 trait 与监听器注册（宏生成使用）
 pub use event::event_listener::{AnyEventListener, EventListener, TypedListenerAdapter}; // 监听器与适配器
 pub use event::event_publisher::{EventPublisher, EventPublisherExt}; // 发布器 trait 与类型化便捷扩展

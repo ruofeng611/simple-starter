@@ -1,3 +1,10 @@
+//! Definition of the route factory.
+//!
+//! Uses the `inventory` crate to collect distributed routes.
+//! This allows controllers scattered across modules to register themselves with the main router automatically, decoupling route definition from route registration.
+//!
+//! ---
+//!
 //! 路由工厂定义。
 //!
 //! 利用 `inventory` crate 实现分布路由收集。
@@ -6,10 +13,24 @@
 use axum::Router;
 use simple_starter_core::ComponentContainer;
 
+/// Route factory struct
+///
+/// Wraps a function pointer that builds an `axum::Router`.
+///
+/// ---
+///
 /// 路由工厂结构体
 ///
 /// 包装了一个构建 `axum::Router` 的函数指针。
 pub struct RouteFactory {
+    /// Route-building function
+    ///
+    /// This function is called during application startup and returns the `Router` instance of the module.
+    /// It receives a reference to the component container: building routes for a rest controller requires
+    /// obtaining the controller component instance from the container as the axum `State`.
+    ///
+    /// ---
+    ///
     /// 路由构建函数
     ///
     /// 此函数在应用启动阶段被调用，返回该模块对应的 Router 实例。

@@ -2,8 +2,8 @@ use crate::security::security_utils::*;
 use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::quote;
-use syn::{ItemFn, LitStr};
 use syn::parse::Parser;
+use syn::{ItemFn, LitStr};
 
 // =============================================================================
 // SecurityArgs（用于 #[security] 自由函数）
@@ -107,12 +107,8 @@ fn security_on_fn(args: SecurityArgs, func: ItemFn) -> TokenStream {
 
     let path = extract_route_path_from_fn_attrs(&func.attrs);
 
-    let resource_id = args
-        .resource_id
-        .unwrap_or_else(|| func_name.clone());
-    let resource_name = args
-        .resource_name
-        .unwrap_or_else(|| func_name.clone());
+    let resource_id = args.resource_id.unwrap_or_else(|| func_name.clone());
+    let resource_name = args.resource_name.unwrap_or_else(|| func_name.clone());
     let module_id = args.module_id.unwrap_or_default();
     let module_name = args.module_name.unwrap_or_default();
 

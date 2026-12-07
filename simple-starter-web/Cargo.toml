@@ -1,11 +1,18 @@
 [package]
 name = "simple-starter-web"
-version = "3.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Web plugin for simple-starter: Axum integration, automatic route collection and unified JSON responses | simple-starter Web 插件：Axum 集成、路由自动收集与统一 JSON 响应"
+keywords = ["axum", "web-framework", "http-server", "routing", "plugin"]
+categories = ["web-programming::http-server", "asynchronous"]
 
 [dependencies]
-simple-starter-core = { path = "../simple-starter-core" }
-simple-starter-macro = { path = "../simple-starter-macro" }
+simple-starter-core = { workspace = true }
+simple-starter-macro = { workspace = true }
 serde = { workspace = true }
 toml = { workspace = true }
 tokio = { workspace = true }

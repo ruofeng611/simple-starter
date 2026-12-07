@@ -1,3 +1,10 @@
+//! # Scheduling Runtime
+//!
+//! Builds the job list during the finalize phase, starts an independent driver for each job at runtime, and quiesces
+//! in-flight job bodies within the grace period on shutdown.
+//!
+//! ---
+//!
 //! # 调度运行时
 //!
 //! 收尾期构建任务清单，运行期为每个任务启动独立驱动，关闭时按宽限期收编在飞任务体。
@@ -15,21 +22,52 @@ use std::time::Duration;
 use tokio::task::{JoinError, JoinSet};
 use tokio_util::sync::CancellationToken;
 
+/// Upper bound of a single wait segment.
+///
+/// Waiting is based on the monotonic clock, and system clock jumps are not corrected automatically: recomputing in
+/// segments limits the deviation to a single segment.
+///
+/// ---
+///
 /// 等待分段上限
 ///
 /// 等待基于单调时钟，系统时间跳变不会自动校正：分段重算把偏差限制在一个分段内。
 const MAX_WAIT_SEGMENT: Duration = Duration::from_secs(60);
 
+/// A job to be scheduled.
+///
+/// ---
+///
 /// 待调度任务
 pub(crate) struct ScheduledJob {
+    /// Job name.
+    ///
+    /// ---
+    ///
     /// 任务名
     pub(crate) name: &'static str,
+    /// Trigger rule.
+    ///
+    /// ---
+    ///
     /// 触发规则
     pub(crate) schedule: Schedule,
+    /// Job body (the target instance has already been captured).
+    ///
+    /// ---
+    ///
     /// 任务体（已捕获目标实例）
     pub(crate) runner: CronRunner,
 }
 
+/// Builds the job list from the job registrations.
+///
+/// Trigger rules are merged with "configuration override first, macro default as fallback"; duplicate job names,
+/// unregistered job names appearing in the configuration, invalid trigger rules and failed target instance resolution
+/// all return an error immediately so that they surface at startup.
+///
+/// ---
+///
 /// 从任务注册物构建任务清单
 ///
 /// 触发规则按「配置覆盖优先，宏默认值兜底」合并；任务名重复、配置中出现未注册的
@@ -91,6 +129,13 @@ pub(crate) fn build_jobs(
     Ok(jobs)
 }
 
+/// Scheduling supervisor task.
+///
+/// Starts an independent driver for each job and waits for the drivers to exit once the shutdown signal arrives; each
+/// driver reserves the grace period for its in-flight job body, so the wait here is bounded by the grace period.
+///
+/// ---
+///
 /// 调度监督任务
 ///
 /// 为每个任务启动独立驱动；收到关闭信号后等待驱动退出——驱动自身为在飞任务体
@@ -117,6 +162,13 @@ pub(crate) async fn supervise(
     Ok(())
 }
 
+/// Driver for a single job.
+///
+/// Executes in a loop according to the trigger rule; once the shutdown signal arrives it stops further triggers and
+/// reserves the grace period for the in-flight job body.
+///
+/// ---
+///
 /// 单任务驱动
 ///
 /// 按触发规则循环执行；关闭信号到达后停止后续触发，并为在飞任务体保留宽限期。
@@ -189,6 +241,10 @@ async fn drive(job: ScheduledJob, token: CancellationToken, grace: Duration) {
     }
 }
 
+/// Records an abnormal end of the job body (the panic message is printed on panic).
+///
+/// ---
+///
 /// 记录任务体的异常结束（panic 时打印 panic 信息）
 fn log_abnormal_end(name: &str, result: Result<(), JoinError>) {
     let Err(e) = result else {

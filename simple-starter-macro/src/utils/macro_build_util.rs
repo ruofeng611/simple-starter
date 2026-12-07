@@ -1,32 +1,51 @@
 use quote::ToTokens;
 use syn::parse::ParseStream;
 use syn::{
-    Attribute, GenericArgument, Ident, LitStr, Meta, PathArguments, Token, Type,
-    TypeTraitObject,
+    Attribute, GenericArgument, Ident, LitStr, Meta, PathArguments, Token, Type, TypeTraitObject,
 };
 
+/// Extracts the "short type name" (the last segment of the path) from a type AST.
+///
+/// # Purpose
+/// Used by the dependency injection system to generate a unique dependency identifier from a
+/// type name.
+/// For example: `std::sync::Arc<MyService>` -> `"MyService"`.
+///
+/// ---
+///
 /// 从 Type AST 中提取"短类型名"（即路径的最后一段）。
 ///
 /// # 用途
 /// 用于依赖注入系统中，根据类型名称生成唯一的依赖标识符。
 /// 例如：`std::sync::Arc<MyService>` -> `"MyService"`。
 pub(crate) fn get_short_type_name_from_type(ty: &Type) -> String {
-    if let Type::Path(type_path) = ty {
-        if let Some(segment) = type_path.path.segments.last() {
-            return segment.ident.to_string();
-        }
+    if let Type::Path(type_path) = ty
+        && let Some(segment) = type_path.path.segments.last()
+    {
+        return segment.ident.to_string();
     }
-    if let Type::TraitObject(trait_obj) = ty {
-        if let Some(syn::TypeParamBound::Trait(trait_bound)) = trait_obj.bounds.first() {
-            if let Some(segment) = trait_bound.path.segments.last() {
-                return segment.ident.to_string();
-            }
-        }
+    if let Type::TraitObject(trait_obj) = ty
+        && let Some(syn::TypeParamBound::Trait(trait_bound)) = trait_obj.bounds.first()
+        && let Some(segment) = trait_bound.path.segments.last()
+    {
+        return segment.ident.to_string();
     }
     // 回退策略：对于无法解析的复杂类型，直接转换为字符串表示
     ty.to_token_stream().to_string()
 }
 
+/// Checks whether a type is `Arc<T>` and extracts the inner `T`.
+///
+/// # Purpose
+/// The dependency injection system requires every shared component to be wrapped in `Arc`.
+/// This function validates a field type and obtains the real inner type.
+///
+/// # Returns
+/// - `Some(&Type)`: the inner `T` when the type is `Arc<T>`.
+/// - `None`: the type is not an `Arc`.
+///
+/// ---
+///
 /// 检查类型是否为 `Arc<T>` 并提取其中的 `T`。
 ///
 /// # 用途
@@ -37,22 +56,35 @@ pub(crate) fn get_short_type_name_from_type(ty: &Type) -> String {
 /// - `Some(&Type)`: 如果是 `Arc<T>`，返回 `T`。
 /// - `None`: 如果不是 `Arc` 类型。
 pub(crate) fn get_arc_inner_type(ty: &Type) -> Option<&Type> {
-    if let Type::Path(type_path) = ty {
-        if let Some(segment) = type_path.path.segments.last() {
-            // 检查类型名是否为 "Arc"
-            if segment.ident == "Arc" {
-                // 解析尖括号参数 <T>
-                if let PathArguments::AngleBracketed(args) = &segment.arguments {
-                    if let Some(GenericArgument::Type(inner_ty)) = args.args.first() {
-                        return Some(inner_ty);
-                    }
-                }
+    if let Type::Path(type_path) = ty
+        && let Some(segment) = type_path.path.segments.last()
+    {
+        // 检查类型名是否为 "Arc"
+        if segment.ident == "Arc" {
+            // 解析尖括号参数 <T>
+            if let PathArguments::AngleBracketed(args) = &segment.arguments
+                && let Some(GenericArgument::Type(inner_ty)) = args.args.first()
+            {
+                return Some(inner_ty);
             }
         }
     }
     None
 }
 
+/// Parses and removes the `#[inject]` attribute on a field or parameter.
+///
+/// # Supported forms
+/// - `#[inject]`: inject by type
+/// - `#[inject("name")]`: inject by name (shorthand)
+/// - `#[inject(name = "name")]`: inject by name (key-value pair)
+///
+/// # Returns
+/// - `bool`: whether the `#[inject]` attribute is present.
+/// - `Option<String>`: the specified injection name, if any.
+///
+/// ---
+///
 /// 解析并移除字段或参数上的 `#[inject]` 属性。
 ///
 /// # 支持格式
@@ -113,6 +145,12 @@ pub(crate) fn parse_and_strip_inject(attrs: &mut Vec<Attribute>) -> (bool, Optio
     (is_injected, inject_name)
 }
 
+/// Combines a base path with a method path.
+///
+/// Used by the `rest_controller` and `security_controller` macros to join the full route path.
+///
+/// ---
+///
 /// 组合基础路径和方法路径。
 ///
 /// 用于 `rest_controller` 和 `security_controller` 宏中拼接完整路由路径。
@@ -135,63 +173,94 @@ pub(crate) fn combine_paths(base: &str, method: &str) -> String {
 // Trait Object 注入相关的类型检测工具
 // =============================================================================
 
+/// Extracts the dyn trait object from a type (for example, extracts `dyn MyTrait` from
+/// `Arc<dyn MyTrait>`).
+/// This function peels the inner `dyn Trait` out of the outer `Arc<...>`.
+///
+/// Returns: a type reference to the inner trait object
+///
+/// ---
+///
 /// 从类型中提取 dyn trait 对象（例如从 `Arc<dyn MyTrait>` 中提取 `dyn MyTrait`）。
 /// 该函数尝试从外层的 `Arc<...>` 中剥离出内部的 `dyn Trait`。
 ///
 /// 返回: 内部 trait object 的类型引用
 pub(crate) fn get_dyn_trait_in_arc(ty: &Type) -> Option<&TypeTraitObject> {
     // 解包 Arc<...>
-    if let Type::Path(type_path) = ty {
-        if let Some(segment) = type_path.path.segments.last() {
-            if segment.ident == "Arc" {
-                if let PathArguments::AngleBracketed(args) = &segment.arguments {
-                    if let Some(GenericArgument::Type(inner_ty)) = args.args.first() {
-                        if let Type::TraitObject(trait_obj) = inner_ty {
-                            return Some(trait_obj);
-                        }
-                    }
-                }
-            }
-        }
+    if let Type::Path(type_path) = ty
+        && let Some(segment) = type_path.path.segments.last()
+        && segment.ident == "Arc"
+        && let PathArguments::AngleBracketed(args) = &segment.arguments
+        && let Some(GenericArgument::Type(inner_ty)) = args.args.first()
+        && let Type::TraitObject(trait_obj) = inner_ty
+    {
+        return Some(trait_obj);
     }
     None
 }
 
+/// Checks whether a type has the form `Arc<dyn Trait>`.
+///
+/// ---
+///
 /// 检测类型是否为 `Arc<dyn Trait>` 形式
 pub(crate) fn is_arc_dyn_trait(ty: &Type) -> bool {
     get_dyn_trait_in_arc(ty).is_some()
 }
 
+/// Checks whether a type has the form `Vec<Arc<dyn Trait>>` and extracts the inner `dyn Trait`.
+///
+/// Returns: a type reference to the inner trait object
+///
+/// ---
+///
 /// 检测类型是否为 `Vec<Arc<dyn Trait>>` 形式，并提取内部的 `dyn Trait`
 ///
 /// 返回: 内部 trait object 的类型引用
 pub(crate) fn get_dyn_trait_in_vec_arc(ty: &Type) -> Option<&TypeTraitObject> {
     // 解包 Vec<...>
-    if let Type::Path(type_path) = ty {
-        if let Some(segment) = type_path.path.segments.last() {
-            if segment.ident == "Vec" {
-                if let PathArguments::AngleBracketed(args) = &segment.arguments {
-                    if let Some(GenericArgument::Type(inner_ty)) = args.args.first() {
-                        // 再解包 Arc<dyn Trait>
-                        return get_dyn_trait_in_arc(inner_ty);
-                    }
-                }
-            }
-        }
+    if let Type::Path(type_path) = ty
+        && let Some(segment) = type_path.path.segments.last()
+        && segment.ident == "Vec"
+        && let PathArguments::AngleBracketed(args) = &segment.arguments
+        && let Some(GenericArgument::Type(inner_ty)) = args.args.first()
+    {
+        // 再解包 Arc<dyn Trait>
+        return get_dyn_trait_in_arc(inner_ty);
     }
     None
 }
 
+/// Checks whether a type has the form `Vec<Arc<dyn Trait>>`.
+///
+/// ---
+///
 /// 检测类型是否为 `Vec<Arc<dyn Trait>>` 形式
 pub(crate) fn is_vec_arc_dyn_trait(ty: &Type) -> bool {
     get_dyn_trait_in_vec_arc(ty).is_some()
 }
 
+/// Converts a `TypeTraitObject` back into a `Type` (for turbofish in code generation).
+///
+/// ---
+///
 /// 将 `TypeTraitObject` 转回 `Type`（用于代码生成中的 turbofish）
 pub(crate) fn trait_object_to_type(trait_obj: &TypeTraitObject) -> Type {
     Type::TraitObject(trait_obj.clone())
 }
 
+/// Tries to extract T from `Result<T, E>` or `anyhow::Result<T>`.
+///
+/// Logic:
+/// 1. Check whether the type is a Path type.
+/// 2. Check whether the last segment is "Result".
+/// 3. Take the first generic argument inside the angle brackets as the type.
+///
+/// Reused by the `#[provider]` / `#[primary]` macros to resolve the component type in a
+/// function return value.
+///
+/// ---
+///
 /// 尝试从 `Result<T, E>` 或 `anyhow::Result<T>` 中提取 T
 ///
 /// 逻辑：
@@ -201,21 +270,27 @@ pub(crate) fn trait_object_to_type(trait_obj: &TypeTraitObject) -> Type {
 ///
 /// 供 `#[provider]` / `#[primary]` 宏复用，解析函数返回值中的组件类型。
 pub(crate) fn get_result_inner_type(ty: &Type) -> Option<&Type> {
-    if let Type::Path(type_path) = ty {
-        if let Some(segment) = type_path.path.segments.last() {
-            if segment.ident == "Result" {
-                if let PathArguments::AngleBracketed(args) = &segment.arguments {
-                    // Result<T> 或 Result<T, E>，我们只需要第一个参数 T
-                    if let Some(GenericArgument::Type(inner_ty)) = args.args.first() {
-                        return Some(inner_ty);
-                    }
-                }
-            }
+    if let Type::Path(type_path) = ty
+        && let Some(segment) = type_path.path.segments.last()
+        && segment.ident == "Result"
+        && let PathArguments::AngleBracketed(args) = &segment.arguments
+    {
+        // Result<T> 或 Result<T, E>，我们只需要第一个参数 T
+        if let Some(GenericArgument::Type(inner_ty)) = args.args.first() {
+            return Some(inner_ty);
         }
     }
     None
 }
 
+/// Determines whether a type is the unit type `()`.
+///
+/// # Purpose
+/// Validates the return type of a method or function: an explicitly written `()` and an omitted
+/// return type are semantically identical, so both must be covered by the same check.
+///
+/// ---
+///
 /// 判断类型是否为单元类型 `()`
 ///
 /// # 用途

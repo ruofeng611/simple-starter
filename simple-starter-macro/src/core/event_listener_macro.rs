@@ -3,6 +3,18 @@ use quote::quote;
 use syn::spanned::Spanned;
 use syn::{GenericArgument, ItemImpl, PathArguments};
 
+/// Handles `#[event_listener]` applied to an `impl EventListener<E> for Type` block.
+///
+/// Generates an `EventListenerRegistration`: a listener mapping from the event type to the
+/// implementing component, which the publisher walks through during the container readiness
+/// batch (`after_all_ready`) to build the event type index.
+///
+/// The adapter restores `Arc<dyn AnyEventListener>` from the type-erased component instance
+/// (`Arc<dyn Any + Send + Sync>`) through a safe downcast plus a forward coercion, without
+/// relying on any assumption about the vtable layout.
+///
+/// ---
+///
 /// 处理 `#[event_listener]` 作用于 `impl EventListener<E> for Type` 块。
 ///
 /// 生成 `EventListenerRegistration` 注册：事件类型 ↔ 实现组件的监听器映射，
@@ -64,13 +76,17 @@ pub(crate) fn event_listener_on_impl(
     Ok(output.into())
 }
 
+/// Extracts the event type E from the trait path:
+/// `impl EventListener<UserLoginEvent> for UserService` → `UserLoginEvent`
+///
+/// ---
+///
 /// 从 trait 路径提取事件类型 E：
 /// `impl EventListener<UserLoginEvent> for UserService` → `UserLoginEvent`
 fn extract_event_type(trait_path: &syn::Path) -> syn::Result<syn::Type> {
-    let segment = trait_path
-        .segments
-        .last()
-        .ok_or_else(|| syn::Error::new(trait_path.span(), "#[event_listener] requires a trait path"))?;
+    let segment = trait_path.segments.last().ok_or_else(|| {
+        syn::Error::new(trait_path.span(), "#[event_listener] requires a trait path")
+    })?;
 
     if segment.ident != "EventListener" {
         return Err(syn::Error::new(

@@ -1,10 +1,17 @@
 [package]
 name = "simple-starter-core"
-version = "4.2.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Runtime core for simple-starter: component model, dependency injection, plugin system, layered configuration and event system | simple-starter 运行时核心：组件模型、依赖注入、插件系统、分层配置与事件系统"
+keywords = ["dependency-injection", "ioc", "framework", "plugin", "lifecycle"]
+categories = ["development-tools", "asynchronous", "config"]
 
 [dependencies]
-simple-starter-macro = { path = "../simple-starter-macro" }
+simple-starter-macro = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
@@ -18,3 +25,7 @@ async-trait = { workspace = true }
 tokio-util = { workspace = true}
 tracing-appender = { workspace = true }
 time = { workspace = true }
+
+[dev-dependencies]
+async-trait = { workspace = true }
+trybuild = { workspace = true }

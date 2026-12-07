@@ -3,22 +3,30 @@ use quote::quote;
 use syn::ItemImpl;
 use syn::spanned::Spanned;
 
+/// Handles `#[injectable]` applied to an `impl Trait for Type` block.
+///
+/// Verifies that the impl block implements a trait, then generates `TraitImplRegistration` and
+/// submits it to inventory, registering the trait ↔ concrete implementation mapping in the
+/// global index.
+///
+/// ---
+///
 /// 处理 `#[injectable]` 作用于 `impl Trait for Type` 块。
 ///
 /// 验证 impl 必须实现某个 trait，生成 `TraitImplRegistration` 并提交到 inventory，
 /// 将 trait ↔ 具体实现的映射关系注册到全局索引中。
-pub(crate) fn injectable_on_impl(_args: TokenStream, item_impl: ItemImpl) -> syn::Result<TokenStream> {
+pub(crate) fn injectable_on_impl(
+    _args: TokenStream,
+    item_impl: ItemImpl,
+) -> syn::Result<TokenStream> {
     // 提取 trait 路径和实现类型，验证必须有 trait
     let impl_type = &item_impl.self_ty;
-    let (_, trait_path, _) = item_impl
-        .trait_
-        .as_ref()
-        .ok_or_else(|| {
-            syn::Error::new(
-                item_impl.span(),
-                "#[injectable] requires an impl block with a trait: 'impl Trait for Type'",
-            )
-        })?;
+    let (_, trait_path, _) = item_impl.trait_.as_ref().ok_or_else(|| {
+        syn::Error::new(
+            item_impl.span(),
+            "#[injectable] requires an impl block with a trait: 'impl Trait for Type'",
+        )
+    })?;
 
     // trait_path 是 syn::Path（如 UserService 或 my_crate::UserService）
     // 需要转为 Type 才能用于 TypeId::of::<dyn Trait>()

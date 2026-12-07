@@ -1,3 +1,29 @@
+//! # Component Model and Component Container (modeled after Spring Bean + BeanFactory)
+//!
+//! The complete domain model of the component domain: the component lifecycle abstraction
+//! (bean-level three phases + container-level batch cycle), compile-time registration types,
+//! the component container, and the query API.
+//!
+//! The component assembly (load/destroy) flow is described in [`loader`] in the same directory
+//! (provided as impl blocks of `ComponentContainer`) and is kept separate from container
+//! queries: assembly is a one-off startup-time process, while queries are the high-frequency
+//! runtime API. Container-level cycle callbacks (all ready / before destroy) are described in
+//! [`lifecycle`] in the same directory.
+//!
+//! Container data:
+//! - `repository`: component repository (component name -> component processor)
+//! - `trait_obj_cache`: trait object cache ((trait_type_id, instance name) -> erased object + vtable)
+//! - `type_instance_names`: concrete type -> instance name index
+//! - `trait_instance_names`: trait -> implemented instance name index
+//! - `primary_by_type`: concrete type -> primary instance name index
+//! - `order`: creation order queue (used in reverse order on destruction)
+//!
+//! The global configuration is not held by the container (it is owned by `Application` and
+//! distributed through `AppContext` and create callbacks); configuration query functions live
+//! in `utils::core_util`.
+//!
+//! ---
+//!
 //! # 组件模型与组件容器（对标 Spring Bean + BeanFactory）
 //!
 //! 组件域的完整领域模型：组件生命周期抽象（bean 级三阶段 + 容器级批次周期）、
@@ -18,15 +44,15 @@
 //! 全局配置不在容器中（由 `Application` 持有，经 `AppContext` 与 create 回调分发），
 //! 配置查询函数见 `utils::core_util`。
 
-mod loader;
 pub(crate) mod lifecycle;
+mod loader;
 
-pub use lifecycle::{ComponentLifecycle, LifecycleRegistration};
+pub use lifecycle::{ComponentLifecycle, LifecycleAccessorFn, LifecycleRegistration};
 
+use crate::BoxFuture;
 use crate::model::condition::ComponentCondition;
 use crate::utils::freeze_cell::FreezeCell;
 use crate::utils::inner_util::get_short_type_name;
-use crate::BoxFuture;
 use async_trait::async_trait;
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
@@ -38,19 +64,43 @@ use toml::Value;
 // 组件类型别名
 // =============================================================================
 
+/// Trait object accessor function signature
+///
+/// Input: `Arc<dyn Any + Send + Sync>` (the type-erased form of the component instance)
+/// Output: `Option<TraitObjectEntry>` (the coerced trait object + the vtable used for restoration)
+/// Generated at compile time by the `#[component]` macro on impl blocks; since the concrete
+/// type and the trait are known, the conversion is performed directly.
+///
+/// ---
+///
 /// trait object 访问器函数签名
 ///
 /// 输入: `Arc<dyn Any + Send + Sync>`（组件实例的类型擦除形式）
 /// 输出: `Option<TraitObjectEntry>`（coerce 后的 trait object + 还原用 vtable）
 /// 由 `#[component]` on impl 块宏在编译期生成，已知具体类型和 trait，直接做类型转换。
-pub type TraitObjAccessorFn =
-    fn(Arc<dyn Any + Send + Sync>) -> Option<TraitObjectEntry>;
+pub type TraitObjAccessorFn = fn(Arc<dyn Any + Send + Sync>) -> Option<TraitObjectEntry>;
 
+/// Unique identifier of a component: the component name (globally unique, across concrete types)
+///
+/// The component type information is derived from the instance via `ComponentProcessor::type_id()`;
+/// the key only carries the name.
+///
+/// ---
+///
 /// 组件唯一标识符：组件名（全局唯一，含跨具体类型）
 ///
 /// 组件类型信息由 `ComponentProcessor::type_id()` 从实例派生，key 仅承载名字。
 pub(crate) type ComponentKey = String;
 
+/// Component creation function signature
+///
+/// The closure receives the component container (`Arc<ComponentContainer>`, used for dependency
+/// resolution during the create phase) and the merged global configuration (`Arc<Value>`, used for
+/// deserializing configuration components), and returns a BoxFuture that resolves to the component
+/// instance T.
+///
+/// ---
+///
 /// 组件创建函数签名
 ///
 /// 闭包接收组件容器（`Arc<ComponentContainer>`，create 阶段依赖解析用）
@@ -60,12 +110,30 @@ pub type CreateFn<T> = Box<
     dyn FnOnce(Arc<ComponentContainer>, Arc<Value>) -> BoxFuture<anyhow::Result<T>> + Send + Sync,
 >;
 
+/// Component initialization function signature
+///
+/// Receives a shared reference `Arc<T>` to the component (matching the `async fn init(&self)`
+/// method signature): during the init phase the instance is still owned by the component
+/// repository, so initialization logic can only read/borrow itself, not consume it.
+///
+/// ---
+///
 /// 组件初始化函数签名
 ///
 /// 接收组件的共享引用 `Arc<T>`（对应 `async fn init(&self)` 方法签名）：
 /// init 阶段组件实例仍由组件仓库持有，初始化逻辑仅能读取/借用自身，不能消费。
 pub type InitFn<T> = Box<dyn FnOnce(Arc<T>) -> BoxFuture<anyhow::Result<()>> + Send + Sync>;
 
+/// Component destruction function signature
+///
+/// Receives an owning component instance `T` (matching the `async fn destroy(self)` method
+/// signature): unlike the shared reference used by init, ownership has already been moved out of
+/// the repository during the destruction phase, so the method can consume fields and take out
+/// internal resources. The caller must ensure the Arc reference count is 1 before calling (see
+/// `Arc::try_unwrap` in `ComponentWrapper::destroy`).
+///
+/// ---
+///
 /// 组件销毁函数签名
 ///
 /// 接收「有所有权」的组件实例 `T`（对应 `async fn destroy(self)` 方法签名）：
@@ -78,6 +146,10 @@ pub type DestroyFn<T> = Box<dyn FnOnce(T) -> BoxFuture<anyhow::Result<()>> + Sen
 // 组件系统错误
 // =============================================================================
 
+/// Errors specific to the component system
+///
+/// ---
+///
 /// 组件系统相关的特定错误
 #[derive(Debug, Error)]
 pub enum ComponentError {
@@ -102,7 +174,9 @@ pub enum ComponentError {
         candidates: Vec<String>,
     },
 
-    #[error("Multiple component instances found for type '{type_name}': candidates = {candidates:?}")]
+    #[error(
+        "Multiple component instances found for type '{type_name}': candidates = {candidates:?}"
+    )]
     AmbiguousComponent {
         type_name: String,
         candidates: Vec<String>,
@@ -113,11 +187,27 @@ pub enum ComponentError {
 // 组件生命周期抽象
 // =============================================================================
 
+/// Component processor trait
+///
+/// Defines the three core phases of the component lifecycle: creation, initialization, and
+/// destruction.
+///
+/// ---
+///
 /// 组件处理器 Trait
 ///
 /// 定义了组件生命周期的三个核心阶段：创建、初始化、销毁。
 #[async_trait]
 pub trait ComponentProcessor: Any + Send + Sync {
+    /// Phase one: create the instance
+    ///
+    /// Receives the component container `Arc<ComponentContainer>` (constructor injection resolves
+    /// dependencies through the container in this phase; the topological sort guarantees that
+    /// dependency components have been created and initialized) and the merged global configuration
+    /// `Arc<Value>` (used for deserializing configuration components).
+    ///
+    /// ---
+    ///
     /// 阶段一：创建实例
     ///
     /// 接收组件容器 `Arc<ComponentContainer>`（构造器注入在此阶段通过容器解析
@@ -129,6 +219,19 @@ pub trait ComponentProcessor: Any + Send + Sync {
         config: Arc<Value>,
     ) -> anyhow::Result<()>;
 
+    /// Phase two: initialization (executed immediately after injection completes, equivalent to
+    /// Spring `@PostConstruct`)
+    ///
+    /// Each component is initialized immediately after its create completes, and the topological
+    /// order guarantees that dependency components finish create + init first: inside init every
+    /// dependency component can be accessed safely (the instance exists, the trait object cache has
+    /// been populated, and initialization has completed).
+    /// Unlike destroy: init calls the user method through a shared `Arc<T>` reference
+    /// (`async fn init(&self)`), and the instance is still owned by the component repository, so
+    /// the method can only read/borrow itself, not consume it.
+    ///
+    /// ---
+    ///
     /// 阶段二：初始化（注入完成后立即执行，对应 Spring `@PostConstruct`）
     ///
     /// 每个组件在其 create 完成后立即 init，拓扑序保证依赖组件先完成
@@ -138,21 +241,48 @@ pub trait ComponentProcessor: Any + Send + Sync {
     /// 组件实例仍由组件仓库持有，方法内仅能读取/借用自身，不能消费。
     async fn init(&mut self) -> anyhow::Result<()>;
 
+    /// Phase three: destruction (releases resources)
+    ///
+    /// Unlike init: destroy calls the user method with an owning instance `T`
+    /// (`async fn destroy(self)`); ownership has already been moved out of the repository, so the
+    /// method can consume fields and take out internal resources.
+    ///
+    /// ---
+    ///
     /// 阶段三：销毁（清理资源）
     ///
     /// 与 init 不同：destroy 以「有所有权」的实例 `T` 调用用户方法（`async fn destroy(self)`），
     /// 实例所有权已从仓库移出，方法内可消费字段、取出内部资源。
     async fn destroy(&mut self) -> anyhow::Result<()>;
 
+    /// Used for type conversion
+    ///
+    /// ---
+    ///
     /// 用于类型转换
     fn as_any(&self) -> &dyn Any;
 
+    /// Returns a type-erased reference to the component instance
+    ///
+    /// Returns `Some` only after `create` has completed.
+    /// Returns `Arc<dyn Any + Send + Sync>`, which can be `downcast` back to the concrete type.
+    ///
+    /// ---
+    ///
     /// 获取组件实例的类型擦除引用
     ///
     /// 仅在 `create` 完成后才返回 `Some`。
     /// 返回 `Arc<dyn Any + Send + Sync>`，可以 `downcast` 回具体类型。
     fn get_inner_arc_any(&self) -> Option<Arc<dyn Any + Send + Sync>>;
 
+    /// Returns the concrete type of the component instance
+    ///
+    /// The type information is derived from the instance itself (rather than from registration
+    /// metadata) and is the single source of truth for the component type; it is used to expand
+    /// trait dependencies and to query components by type.
+    ///
+    /// ---
+    ///
     /// 获取组件实例的具体类型
     ///
     /// 类型信息由实例本身派生（而非注册元数据），是组件类型的单一事实来源，
@@ -160,6 +290,14 @@ pub trait ComponentProcessor: Any + Send + Sync {
     fn type_id(&self) -> TypeId;
 }
 
+/// Super-trait of all injectable traits
+///
+/// Requires trait objects to satisfy `Any + Send + Sync`, so that `Arc<dyn Trait>` can be erased
+/// into `Arc<dyn Injectable>` and stored in a unified store.
+/// Every concrete `'static` type implements this trait automatically.
+///
+/// ---
+///
 /// 所有可注入 trait 的 super_trait
 ///
 /// 要求 trait object 必须满足 `Any + Send + Sync`，
@@ -168,6 +306,18 @@ pub trait ComponentProcessor: Any + Send + Sync {
 pub trait Injectable: Any + Send + Sync {}
 impl<T: Any + Send + Sync> Injectable for T {}
 
+/// Trait object cache entry: the type-erased object + the vtable used for restoration
+///
+/// Trait restoration principle: a Rust trait object is a fat pointer made of a data pointer plus a
+/// vtable pointer, and the vtable layout is an unspecified implementation detail, so `Arc<dyn Trait>`
+/// cannot be restored safely from `Arc<dyn Injectable>` alone. Therefore, when this entry is written
+/// into the cache (at the instant of the upcasting coercion inside the accessor), it records the
+/// real dyn Trait vtable pointer computed by the compiler (`'static` read-only static data); the
+/// reading side reassembles the fat pointer from the data pointer plus the recorded vtable and can
+/// then restore it safely, relying on no assumption about the vtable layout.
+///
+/// ---
+///
 /// trait object 缓存条目：类型擦除对象 + 还原用 vtable
 ///
 /// trait 还原原理：Rust 的 trait object 是「数据指针 + vtable 指针」组成的 fat pointer，
@@ -177,8 +327,16 @@ impl<T: Any + Send + Sync> Injectable for T {}
 /// 取用侧用「数据指针 + 记录的 vtable」拼回 fat pointer 即可安全还原，
 /// 不依赖任何 vtable 布局假设。
 pub struct TraitObjectEntry {
+    /// The type-erased component trait object (the holder inside the cache)
+    ///
+    /// ---
+    ///
     /// 类型擦除后的组件 trait object（缓存中的持有者）
     pub obj: Arc<dyn Injectable>,
+    /// The real dyn Trait vtable pointer produced by the coercion (`'static` read-only static data)
+    ///
+    /// ---
+    ///
     /// coercion 生成的 dyn Trait 真实 vtable 指针（'static 只读静态数据）
     pub vtable: *const (),
 }
@@ -202,25 +360,58 @@ unsafe impl Sync for TraitObjectEntry {}
 // 编译期注册类型（宏生成 + inventory 收集）
 // =============================================================================
 
+/// Component factory struct
+///
+/// Generated by macros such as `#[component]`, collected through `inventory`, and holding the
+/// component metadata together with the construction logic.
+/// The constructor returns `Box<dyn ComponentProcessor>` (internally a `ComponentWrapper<T>`).
+///
+/// ---
+///
 /// 组件工厂结构体
 ///
 /// 由 `#[component]` 等宏生成并经 `inventory` 收集，存储组件的元数据与构造逻辑。
 /// 构造器返回 `Box<dyn ComponentProcessor>`（内部为 `ComponentWrapper<T>`）。
 pub struct ComponentProcessorFactory {
     pub dependencies: &'static [&'static str],
+    /// Trait dependencies: stores `TypeId::of::<dyn Trait>()` directly (a const fn evaluated
+    /// directly in static initialization). Used by the topological sort to look up trait
+    /// implementations directly by TypeId, without going through strings.
+    ///
+    /// ---
+    ///
     /// trait 依赖：直接存储 `TypeId::of::<dyn Trait>()`（const fn，static 初始化中直接求值）
     /// 用于拓扑排序中直接通过 TypeId 查找 trait 实现，无需字符串中转
     pub trait_dependencies: &'static [TypeId],
+    /// Concrete type dependencies: stores `TypeId::of::<ConcreteType>()` directly (a const fn
+    /// evaluated directly). Used for unnamed `Arc<T>` injection (a component may define a custom
+    /// name, so the short name cannot serve as the dependency name).
+    ///
+    /// ---
+    ///
     /// 具体类型依赖：直接存储 `TypeId::of::<ConcreteType>()`（const fn 直接求值）
     /// 无名称注入 `Arc<T>` 时使用（组件可能自定义名称，短名不能作为依赖名）
     pub type_dependencies: &'static [TypeId],
     pub name: &'static str,
+    /// Condition declaration: `None` means unconditional registration; `Some` is a lazy condition
+    /// constructor pointer that is evaluated once during registration, and the component is not
+    /// registered (and takes no part in later creation) if the condition does not hold.
+    ///
+    /// ---
+    ///
     /// 条件声明：None 表示无条件注册；Some 为惰性构造函数指针，
     /// 注册期调用一次求值，不满足则组件不注册（不参与后续创建）
     pub condition: Option<fn() -> ComponentCondition>,
     pub constructor: fn() -> Box<dyn ComponentProcessor>,
 }
 
+/// Compile-time trait implementation registration struct (collected by `inventory`)
+///
+/// Generated by `#[component]` on `impl Trait for Struct` blocks; read by `loader` at startup to
+/// build the trait implementation index.
+///
+/// ---
+///
 /// 编译期 trait 实现注册结构体（供 `inventory` 收集）
 ///
 /// 由 `#[component]` 在 `impl Trait for Struct` 上生成，
@@ -230,10 +421,24 @@ pub struct TraitImplRegistration {
     pub trait_type_id: TypeId,
     /// `TypeId::of::<ConcreteType>()`
     pub impl_type_id: TypeId,
+    /// Type conversion function: `Arc<ConcreteType> → Arc<dyn Injectable>`
+    ///
+    /// ---
+    ///
     /// 类型转换函数：`Arc<ConcreteType> → Arc<dyn Injectable>`
     pub accessor: TraitObjAccessorFn,
 }
 
+/// Compile-time primary instance registration struct (collected by `inventory`)
+///
+/// Generated by `#[provider(primary)]`, declaring "the primary instance of this concrete type":
+/// the framework returns it first when a component is requested by type. It is read by `loader`
+/// during the startup registration phase to build the primary index, verifying that the component
+/// referenced by the name exists (its provider may have been removed by condition filtering) and
+/// that there is at most one primary per type.
+///
+/// ---
+///
 /// 编译期 primary（首要）实例注册结构体（供 `inventory` 收集）
 ///
 /// 由 `#[provider(primary)]` 生成，声明"该具体类型的首要实例"：
@@ -241,8 +446,17 @@ pub struct TraitImplRegistration {
 /// 读入构建 primary 索引，并校验名字对应的组件存在（其 provider 可能被
 /// 条件过滤移除）、同类型 primary 唯一。
 pub struct PrimaryRegistration {
+    /// `TypeId::of::<ConcreteType>()` (const fn, evaluated directly in static initialization)
+    ///
+    /// ---
+    ///
     /// `TypeId::of::<ConcreteType>()`（const fn，static 初始化中直接求值）
     pub type_id: TypeId,
+    /// Component name of the primary instance (same origin as the `name` argument of
+    /// `#[provider]`, hence naturally consistent)
+    ///
+    /// ---
+    ///
     /// primary 实例的组件名（与 `#[provider]` 的 name 参数同源，天然一致）
     pub name: &'static str,
 }
@@ -256,6 +470,13 @@ inventory::collect!(TraitImplRegistration);
 // 自动收集所有标记了 PrimaryRegistration 的静态变量
 inventory::collect!(PrimaryRegistration);
 
+/// Component wrapper
+///
+/// The generic parameter T is the concrete component type. The wrapper manages the user-provided
+/// create/init/destroy closures.
+///
+/// ---
+///
 /// 组件包装器
 ///
 /// 泛型 T 是具体的组件类型。该包装器管理用户提供的 create/init/destroy 闭包。
@@ -342,7 +563,9 @@ impl<T: Any + Send + Sync> ComponentProcessor for ComponentWrapper<T> {
     }
 
     fn get_inner_arc_any(&self) -> Option<Arc<dyn Any + Send + Sync>> {
-        self.inner.as_ref().map(|arc| arc.clone() as Arc<dyn Any + Send + Sync>)
+        self.inner
+            .as_ref()
+            .map(|arc| arc.clone() as Arc<dyn Any + Send + Sync>)
     }
 
     fn type_id(&self) -> TypeId {
@@ -354,29 +577,71 @@ impl<T: Any + Send + Sync> ComponentProcessor for ComponentWrapper<T> {
 // 组件容器（定义 + 运行期查询 API；装配流程见 loader）
 // =============================================================================
 
+/// Component container: aggregates all component data and provides the query API.
+///
+/// Storage uses `FreezeCell` (an immutable snapshot cell that is written once and taken/cleared
+/// once):
+/// - Assembly phase (the load flow): in the BUILDING state, single-threaded reads and writes (the
+///   assembler calls `get_mut` directly)
+/// - Runtime: at the end of load everything is `freeze`d into a read-only snapshot, so queries read
+///   without locks
+/// - Destruction phase: `take` (repository/order) or `clear` (caches/indexes) during shutdown, which
+///   happens at a single-threaded moment with no concurrent readers (the `FreezeCell` contract)
+///
+/// ---
+///
 /// 组件容器：聚合全部组件数据并提供查询 API。
 ///
-/// 存储采用 [`FreezeCell`]（一次性写入 + 一次性清空的不可变快照单元）：
+/// 存储采用 `FreezeCell`（一次性写入 + 一次性清空的不可变快照单元）：
 /// - 装配期（load 流程）：BUILDING 态，单线程读写（装配器直接 get_mut）
 /// - 运行期：load 末尾统一 `freeze` 为只读快照，查询零锁读
 /// - 销毁期：shutdown 中 take（仓库/顺序）或 clear（缓存/索引），
 ///   发生在无并发读者的单线程时刻（FreezeCell 契约）
 pub struct ComponentContainer {
+    /// Component repository (component name -> component processor)
+    ///
+    /// ---
+    ///
     /// 组件仓库（组件名 → 组件处理器）
     pub(crate) repository: FreezeCell<HashMap<ComponentKey, Box<dyn ComponentProcessor>>>,
+    /// Trait object cache ((trait_type_id, instance name) -> erased object + restoration vtable)
+    ///
+    /// ---
+    ///
     /// trait object 缓存（(trait_type_id, 实例名) → 擦除对象 + 还原 vtable）
     pub(crate) trait_obj_cache: FreezeCell<HashMap<(TypeId, String), TraitObjectEntry>>,
+    /// Concrete type -> all created instance names of that type
+    ///
+    /// ---
+    ///
     /// 具体类型 → 该类型所有已创建实例名
     pub(crate) type_instance_names: FreezeCell<HashMap<TypeId, Vec<String>>>,
+    /// trait_type_id -> instance names of all created components implementing that trait
+    ///
+    /// ---
+    ///
     /// trait_type_id → 该 trait 所有已创建实现组件的实例名
     pub(crate) trait_instance_names: FreezeCell<HashMap<TypeId, Vec<String>>>,
+    /// Concrete type -> primary instance name of that type
+    ///
+    /// ---
+    ///
     /// 具体类型 → 该类型的 primary（首要）实例名
     pub(crate) primary_by_type: FreezeCell<HashMap<TypeId, String>>,
+    /// Component creation order queue (used in reverse order on destruction)
+    ///
+    /// ---
+    ///
     /// 组件创建顺序队列（销毁时逆序使用）
     pub(crate) order: FreezeCell<Vec<ComponentKey>>,
 }
 
 impl ComponentContainer {
+    /// Creates an empty component container (all storage is in the BUILDING state, ready for the
+    /// assembler to build)
+    ///
+    /// ---
+    ///
     /// 创建空的组件容器（全部存储处于 BUILDING 态，供装配器构建）
     pub(crate) fn new() -> Self {
         Self {
@@ -393,6 +658,19 @@ impl ComponentContainer {
     // 组件查询 API
     // =========================================================================
 
+    /// Returns a component instance (by type)
+    ///
+    /// Resolution order:
+    /// 1. Primary first: if a primary instance is registered for this type (`#[provider(primary)]`)
+    ///    → return it directly
+    /// 2. Default-name fast path: the component name happens to be the short type name → direct hit
+    /// 3. Type uniqueness fallback: collect all instance names of the concrete type
+    ///    - exactly one → return that instance
+    ///    - several → `AmbiguousComponent`
+    ///    - none → `NotFound`
+    ///
+    /// ---
+    ///
     /// 获取组件实例（按类型）
     ///
     /// 解析顺序：
@@ -448,6 +726,10 @@ impl ComponentContainer {
         }
     }
 
+    /// Returns a component instance (by name)
+    ///
+    /// ---
+    ///
     /// 获取组件实例（按名称）
     pub fn get_component_by_name<T, S>(&self, name: S) -> Result<Arc<T>, ComponentError>
     where
@@ -482,6 +764,10 @@ impl ComponentContainer {
         }
     }
 
+    /// Returns all components of a given type
+    ///
+    /// ---
+    ///
     /// 获取某类型的所有组件
     pub fn get_component_by_type<T>(&self) -> Result<Vec<Arc<T>>, ComponentError>
     where
@@ -494,7 +780,6 @@ impl ComponentContainer {
             return Ok(results);
         };
         for (name, processor) in repo.iter() {
-
             // 类型信息取自处理器本身（`ComponentProcessor::type_id`）；完全限定语法消除 Any::type_id 歧义
             if ComponentProcessor::type_id(&**processor) == target_type_id {
                 if let Some(wrapper) = processor.as_any().downcast_ref::<ComponentWrapper<T>>() {
@@ -522,6 +807,25 @@ impl ComponentContainer {
     // Trait object 注入 API
     // =========================================================================
 
+    /// Returns a component by trait + name → `Arc<dyn Trait>`
+    ///
+    /// Takes a `TraitObjectEntry` out of `trait_obj_cache` and reassembles the fat pointer from the
+    /// real dyn Trait vtable recorded at registration time plus the instance data pointer, thus
+    /// rebuilding `Arc<dyn Trait>`. The vtable is the real value computed by the compiler during the
+    /// coercion inside the accessor and shares the same origin as the cache entry (the
+    /// trait_type_id + accessor of the same registration entry).
+    ///
+    /// # Safety
+    ///
+    /// Internally uses unsafe to reassemble the disassembled fat pointer bits back into
+    /// `Arc<dyn Trait>`. Safety is guaranteed by the following invariants:
+    /// - the data pointer is created on the reading side by `Arc::into_raw` (pointing to ArcInner)
+    /// - the vtable is the real dyn Trait vtable produced by the coercion at registration time
+    ///   (`'static` read-only static data); its [drop, size, align] header slots match this concrete
+    ///   type, so `Arc::from_raw` drops correctly
+    ///
+    /// ---
+    ///
     /// 按 trait + name 获取组件 → `Arc<dyn Trait>`
     ///
     /// 从 `trait_obj_cache` 取出 `TraitObjectEntry`，用注册时记录的 dyn Trait
@@ -564,6 +868,17 @@ impl ComponentContainer {
         Ok(unsafe { Arc::from_raw(ptr_trait) })
     }
 
+    /// Returns the unique implementation of a trait → `Arc<dyn Trait>`
+    ///
+    /// Looks up all instance names of the trait through the trait implementation index and requires
+    /// exactly one.
+    ///
+    /// Errors:
+    /// - 0 implementing types → `TraitImplNotFound`
+    /// - several implementing types or instances → `AmbiguousTraitImpl`
+    ///
+    /// ---
+    ///
     /// 按 trait 获取唯一实现 → `Arc<dyn Trait>`
     ///
     /// 通过 trait 实现索引获取该 trait 的所有实例名，要求恰好一个。
@@ -596,6 +911,16 @@ impl ComponentContainer {
         self.get_component_by_trait_and_name::<Trait>(&names[0])
     }
 
+    /// Returns all implementations of a trait → `Vec<Arc<dyn Trait>>`
+    ///
+    /// Looks up all instance names of the trait through the trait implementation index and takes
+    /// each one out of `trait_obj_cache`.
+    ///
+    /// Returns an empty Vec if the trait has no implementing types or none of the instances are
+    /// cached.
+    ///
+    /// ---
+    ///
     /// 按 trait 获取所有实现 → `Vec<Arc<dyn Trait>>`
     ///
     /// 通过 trait 实现索引获取该 trait 的所有实例名，逐个从 `trait_obj_cache` 取出。
@@ -635,6 +960,11 @@ impl ComponentContainer {
     // 生命周期辅助
     // =========================================================================
 
+    /// Returns whether the component repository is empty (used by `Application::shutdown` to decide
+    /// whether components need to be destroyed)
+    ///
+    /// ---
+    ///
     /// 组件仓库是否为空（供 `Application::shutdown` 判断是否需要销毁组件）
     pub(crate) fn is_empty(&self) -> bool {
         self.repository.get().map(|r| r.is_empty()).unwrap_or(true)

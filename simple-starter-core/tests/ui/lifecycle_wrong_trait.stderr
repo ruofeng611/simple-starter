@@ -1,0 +1,5 @@
+error: #[lifecycle] only supports 'impl ComponentLifecycle for Type'
+  --> tests/ui/lifecycle_wrong_trait.rs:12:6
+   |
+12 | impl NotLifecycle for Foo {
+   |      ^^^^^^^^^^^^

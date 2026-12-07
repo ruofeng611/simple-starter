@@ -3,8 +3,8 @@ use crate::utils::macro_build_util::combine_paths;
 use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::quote;
-use syn::{ItemImpl, LitStr};
 use syn::parse::Parser;
+use syn::{ItemImpl, LitStr};
 
 // =============================================================================
 // SecurityControllerArgs（用于 #[security_controller] impl 块）
@@ -37,7 +37,10 @@ impl SecurityControllerArgs {
             parser.parse2(args.into())?;
         }
 
-        Ok(Self { module_id, module_name })
+        Ok(Self {
+            module_id,
+            module_name,
+        })
     }
 }
 
@@ -59,7 +62,10 @@ pub(crate) fn security_controller_macro(args: TokenStream, input: TokenStream) -
 
     // 强制约束：必须搭配 #[rest_controller] 使用
     let has_rest_controller = item_impl.attrs.iter().any(|attr| {
-        attr.path().get_ident().map(|i| i == "rest_controller").unwrap_or(false)
+        attr.path()
+            .get_ident()
+            .map(|i| i == "rest_controller")
+            .unwrap_or(false)
     });
     if !has_rest_controller {
         return syn::Error::new(
@@ -96,7 +102,9 @@ pub(crate) fn security_controller_macro(args: TokenStream, input: TokenStream) -
             let method_name = method.sig.ident.to_string();
 
             let default_resource = format!("{}::{}", controller_name, method_name);
-            let resource_id = resource_args.resource_id.unwrap_or_else(|| default_resource.clone());
+            let resource_id = resource_args
+                .resource_id
+                .unwrap_or_else(|| default_resource.clone());
             let resource_name = resource_args.resource_name.unwrap_or(default_resource);
 
             registrations.push(quote! {

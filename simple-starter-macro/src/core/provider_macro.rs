@@ -1,14 +1,31 @@
 use crate::utils::macro_build_util::{
-    get_arc_inner_type, get_dyn_trait_in_arc, get_dyn_trait_in_vec_arc,
-    get_result_inner_type, get_short_type_name_from_type, is_arc_dyn_trait,
-    is_vec_arc_dyn_trait, parse_and_strip_inject, trait_object_to_type,
+    get_arc_inner_type, get_dyn_trait_in_arc, get_dyn_trait_in_vec_arc, get_result_inner_type,
+    get_short_type_name_from_type, is_arc_dyn_trait, is_vec_arc_dyn_trait, parse_and_strip_inject,
+    trait_object_to_type,
 };
 use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::quote;
 use syn::parse::Parser;
-use syn::{parse_macro_input, spanned::Spanned, FnArg, Ident, ItemFn, LitStr, ReturnType};
+use syn::{FnArg, Ident, ItemFn, LitStr, ReturnType, parse_macro_input, spanned::Spanned};
 
+/// Implements the core logic of the `#[provider]` macro.
+///
+/// # Behavior
+/// Turns a function into a component factory. It suits scenarios where `#[component]` cannot be
+/// added to a struct (such as third-party library types).
+/// Function parameters are handled as dependency injection automatically.
+///
+/// # Arguments
+/// - `name`: the component name (optional).
+/// - `destroy_method`: destruction logic; accepts a function path or a closure expression.
+/// - `condition`: registration condition (optional; evaluated once at registration time).
+/// - `primary`: a value-less flag declaring this instance as the primary instance of the return
+///   type, which is returned with priority when injecting by type; a type has at most one
+///   primary.
+///
+/// ---
+///
 /// 实现 `#[provider]` 宏的核心逻辑。
 ///
 /// # 功能
@@ -39,8 +56,8 @@ pub(crate) fn provider_macro(args: TokenStream, input: TokenStream) -> TokenStre
                 func.sig.span(),
                 "Component provider function must return a type (e.g., anyhow::Result<T>)",
             )
-                .to_compile_error()
-                .into();
+            .to_compile_error()
+            .into();
         }
     };
 
@@ -69,8 +86,8 @@ pub(crate) fn provider_macro(args: TokenStream, input: TokenStream) -> TokenStre
                     arg.span(),
                     "Component provider function cannot have 'self' argument",
                 )
-                    .to_compile_error()
-                    .into();
+                .to_compile_error()
+                .into();
             }
             FnArg::Typed(pat_type) => {
                 // 处理参数上的 #[inject]（provider 参数默认全部注入，标记仅作声明）
@@ -91,11 +108,11 @@ pub(crate) fn provider_macro(args: TokenStream, input: TokenStream) -> TokenStre
                     }
                     let trait_obj = get_dyn_trait_in_vec_arc(&pat_type.ty).unwrap();
                     let trait_type = trait_object_to_type(trait_obj);
-                    trait_dependency_type_ids.push(quote! { ::std::any::TypeId::of::<#trait_type>() });
+                    trait_dependency_type_ids
+                        .push(quote! { ::std::any::TypeId::of::<#trait_type>() });
                     arg_preparations.push(quote! {
                         let #arg_var_name = container.get_components_by_trait::<#trait_type>()?;
                     });
-
                 } else if is_arc_dyn_trait(&pat_type.ty) {
                     // Arc<dyn Trait>
                     let trait_obj = get_dyn_trait_in_arc(&pat_type.ty).unwrap();
@@ -110,12 +127,12 @@ pub(crate) fn provider_macro(args: TokenStream, input: TokenStream) -> TokenStre
                         });
                     } else {
                         // 按 trait 注入：依赖所有实现，通过 TypeId 解析
-                        trait_dependency_type_ids.push(quote! { ::std::any::TypeId::of::<#trait_type>() });
+                        trait_dependency_type_ids
+                            .push(quote! { ::std::any::TypeId::of::<#trait_type>() });
                         arg_preparations.push(quote! {
                             let #arg_var_name = container.get_component_by_trait::<#trait_type>()?;
                         });
                     }
-
                 } else {
                     // 普通 Arc<T>
                     let inner_type = get_arc_inner_type(&pat_type.ty).ok_or_else(|| {
@@ -136,7 +153,8 @@ pub(crate) fn provider_macro(args: TokenStream, input: TokenStream) -> TokenStre
                             let #arg_var_name = container.get_component_by_name::<#inner_type, _>(#name)?;
                         });
                     } else {
-                        type_dependency_type_ids.push(quote! { ::std::any::TypeId::of::<#inner_type>() });
+                        type_dependency_type_ids
+                            .push(quote! { ::std::any::TypeId::of::<#inner_type>() });
                         arg_preparations.push(quote! {
                             let #arg_var_name = container.get_component::<#inner_type>()?;
                         });
@@ -230,10 +248,19 @@ pub(crate) fn provider_macro(args: TokenStream, input: TokenStream) -> TokenStre
     output.into()
 }
 
+/// Parsed result of the provider macro arguments: (name, destroy_method, condition, primary)
+///
+/// ---
+///
+/// provider 宏参数解析结果：(name, destroy_method, condition, primary)
+type ProviderArgs = (Option<String>, Option<syn::Expr>, Option<syn::Expr>, bool);
+
+/// Parses the provider macro arguments.
+///
+/// ---
+///
 /// 解析 provider 宏参数
-fn parse_provider_args(
-    args: TokenStream,
-) -> syn::Result<(Option<String>, Option<syn::Expr>, Option<syn::Expr>, bool)> {
+fn parse_provider_args(args: TokenStream) -> syn::Result<ProviderArgs> {
     let mut name = None;
     let mut destroy_method: Option<syn::Expr> = None;
     let mut condition: Option<syn::Expr> = None;

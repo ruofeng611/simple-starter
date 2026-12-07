@@ -8,7 +8,20 @@ members = [
 
 resolver = "2"
 
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ruofeng611/simple-starter"
+authors = ["dengpeng"]
+
 [workspace.dependencies]
+# 内部 crate 同时声明 version 与 path：本地按 path 解析，打包发布时 path 会被移除
+simple-starter-macro = { version = "0.1.0", path = "simple-starter-macro" }
+simple-starter-core = { version = "0.1.0", path = "simple-starter-core" }
+simple-starter-web = { version = "0.1.0", path = "simple-starter-web" }
+
 quote = "1.0.43"
 syn = { version = "2.0.110", features = ["full", "extra-traits"] }
 proc-macro2 = "1.0.105"
@@ -31,3 +44,6 @@ time = { version = "0.3.46", features = ["macros", "parsing", "formatting", "loc
 
 axum = "0.8.8"
 tower-http = { version = "0.6.8", features = ["trace"] }
+
+# 测试辅助（仅 dev-dependencies 使用）
+trybuild = "1.0.114"

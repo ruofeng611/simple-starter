@@ -1,24 +1,32 @@
 # simple-starter-schedule
 
-`simple-starter-schedule` 是 simple-starter 框架的**定时任务插件**：用宏声明任务，由插件在启动期装配，由框架托管运行与关闭。
+English | [简体中文](README.zh-CN.md)
 
-- 任务是「注册物 + 任务体」：宏在编译期注册任务描述，插件在收尾期解析目标实例并构建任务体；
-- 任务由框架的后台任务机制启动与收编，因此任务体可以安全持有组件实例；
-- 触发规则可写在宏上作为默认值，也可由配置覆盖、按环境关闭；
-- 需显式注册插件，否则任务不会被调度。
+> **Experimental status and unsafe boundaries**
+>
+> - This is a 0.x experimental release; the public API may change in breaking ways.
+> - Trait injection reconstructs `Arc<dyn Trait>` by recording the vtable and the data pointer at the moment of trait object coercion, which relies on the current fat-pointer layout of Rust. That layout is neither a language-standard guarantee nor a stable ABI — run the tests before upgrading the compiler.
+> - A reconstructed vtable is valid only inside the current process; it must never be persisted or passed across processes.
 
-## 一、快速开始
+`simple-starter-schedule` is the **scheduled job plugin** of the simple-starter framework: jobs are declared with macros, assembled by the plugin during startup, and run and shut down under framework management.
+
+- A job is a *registration entry + job body* pair: the macro registers the job description at compile time, and the plugin resolves the target instance in the finalize phase and builds the job body;
+- jobs are started and shut down by the framework's background task machinery, so a job body can safely hold component instances;
+- the trigger can be written on the macro as a default, or overridden by configuration and disabled per environment;
+- the plugin must be registered explicitly, otherwise no job is ever scheduled.
+
+## I. Quick start
 
 ```rust
 use std::sync::Arc;
 use simple_starter_core::{Application, component, tracing};
 use simple_starter_schedule::{SchedulePlugin, cron_job, scheduled};
 
-// 组件方法任务：任务体是组件方法，其依赖由组件在装配期完成注入
+// Component method job: the job body is a component method whose dependencies are injected into the component during assembly
 #[component]
 pub struct HeartbeatService {
     #[inject]
-    repository: Arc<Repository>, // 任意已注册组件
+    repository: Arc<Repository>, // any registered component
 }
 
 #[scheduled]
@@ -29,7 +37,7 @@ impl HeartbeatService {
     }
 }
 
-// 自由函数任务：无参 async fn
+// Free function job: a parameterless async fn
 #[cron_job("0 0 3 * * *")]
 async fn daily_cleanup() {
     tracing::info!("每日清理");
@@ -42,59 +50,59 @@ fn main() {
 }
 ```
 
-## 二、任务形态
+## II. Job forms
 
-| 形态 | 声明方式 | 签名要求 | 依赖来源 |
+| Form | Declaration | Signature requirements | Dependency source |
 |---|---|---|---|
-| 组件方法 | `#[scheduled]` 标注组件 `impl` 块，块内方法加 `#[cron_job(...)]` | `async`、仅接收 `&self`、返回 `()` | 组件字段注入（装配期完成） |
-| 自由函数 | `#[cron_job(...)]` 标注函数本身 | 无参 `async fn` | 无；需要读配置或组件时，开启 `[app] enable_global_snapshot` 后经 `app_config()` / `app_container()` 获取 |
+| Component method | annotate the component `impl` block with `#[scheduled]` and add `#[cron_job(...)]` to methods inside it | `async`, takes only `&self`, returns `()` | component field injection (performed during assembly) |
+| Free function | annotate the function itself with `#[cron_job(...)]` | parameterless `async fn` | none; when configuration or components are needed, enable `[app] enable_global_snapshot` and read them through `app_config()` / `app_container()` |
 
-**怎么选**：任务体需要依赖注入（业务服务、仓库、配置组件）时用组件方法形态；纯工具性动作（清理临时文件、打点上报）用自由函数形态即可。
+**How to choose**: use the component method form when the job body needs injected dependencies (business services, repositories, configuration components); the free function form is enough for purely utilitarian actions (cleaning temporary files, emitting metrics).
 
-签名不合规在编译期报错：`#[cron_job]` method must be `async` / must take `&self` / must return `()`。方法上写了 `#[cron_job]` 但所属 `impl` 块缺少 `#[scheduled]` 时，会提示 `requires #[scheduled] on the enclosing impl block`。
+A non-conforming signature is reported at compile time: `#[cron_job]` method must be `async` / must take `&self` / must return `()`. When a method carries `#[cron_job]` but the enclosing `impl` block lacks `#[scheduled]`, the error reads `requires #[scheduled] on the enclosing impl block`.
 
-## 三、任务名与配置键
+## III. Job names and configuration keys
 
-任务名同时充当**配置键**与日志标识：
+The job name serves both as the **configuration key** and as the log identifier:
 
-| 形态 | 默认任务名 | 示例 |
+| Form | Default job name | Example |
 |---|---|---|
-| 组件方法 | `类型短名::方法名` | `HeartbeatService::tick` |
-| 自由函数 | 函数名（不含模块路径） | `daily_cleanup` |
+| Component method | `short type name::method name` | `HeartbeatService::tick` |
+| Free function | function name (without the module path) | `daily_cleanup` |
 
-- 默认名可能撞名（两个模块下的同名自由函数，或 `a::Service::tick` 与 `b::Service::tick`）；重名会在启动期报错，用显式命名区分：
+- Default names can collide (same-named free functions in two modules, or `a::Service::tick` and `b::Service::tick`); duplicates are reported at startup — disambiguate with an explicit name:
 
   ```rust
   #[cron_job(every = "30s", name = "heartbeat")]
   ```
 
-- 同一个组件类型可以写多个 `#[scheduled] impl` 块，各块中带标记的方法都会注册。
+- A single component type may carry several `#[scheduled] impl` blocks, and every marked method in each block is registered.
 
-## 四、触发规则
+## IV. Triggers
 
-宏参数给出**默认值**，可留空交给配置：
+Macro parameters provide the **default**, which may be left empty and delegated to configuration:
 
-| 写法 | 含义 |
+| Syntax | Meaning |
 |---|---|
-| `#[cron_job("*/5 * * * * *")]` | cron 表达式：秒级六段（秒 分 时 日 月 周） |
-| `#[cron_job(every = "30s")]` | 固定间隔：整数 + `s` / `m` / `h` / `d` |
-| `#[cron_job]` | 触发规则全部来自配置 |
+| `#[cron_job("*/5 * * * * *")]` | cron expression: six second-level fields (second minute hour day month weekday) |
+| `#[cron_job(every = "30s")]` | fixed interval: integer + `s` / `m` / `h` / `d` |
+| `#[cron_job]` | the whole trigger comes from configuration |
 
-- cron 表达式按 `[app] timezone`（缺省 `local`）的时区解释；
-- `expr` 与 `every` 互斥：宏上同时给出即编译报错；两者都未给出时必须由配置提供，否则启动报错；
-- **首次触发不在启动瞬间**：`every = "30s"` 的任务在启动约 30 秒后首次执行，cron 任务对齐到下一个匹配时刻。
+- cron expressions are interpreted in the time zone given by `[app] timezone` (default `local`);
+- `expr` and `every` are mutually exclusive: supplying both on the macro is a compile error, and when neither is supplied the configuration must provide one, otherwise startup fails;
+- **the first run is not at startup**: a job with `every = "30s"` first executes about 30 seconds after startup, and cron jobs align to the next matching instant.
 
-## 五、配置
+## V. Configuration
 
-任务相关的覆盖与关闭写在 `[cron]` 节；时区放在 `[app]`，与日志时间戳共用：
+Job overrides and disables live in the `[cron]` section; the time zone lives in `[app]` and is shared with log timestamps:
 
-| 配置项 | 类型 | 缺省 | 说明 |
+| Key | Type | Default | Description |
 |---|---|---|---|
-| `[app] timezone` | 字符串 | `local` | 触发计算与日志时间戳共用：`local`（本机时区）或 `+HH:MM` / `-HH:MM` |
-| `[cron] shutdown_grace_ms` | 整数 | `5000` | 关闭时等待在飞任务结束的宽限期（毫秒），超时强制中止 |
-| `[cron.jobs."<任务名>"]` · `expr` | 字符串 | — | 覆盖宏上的 cron 表达式 |
-| `[cron.jobs."<任务名>"]` · `every` | 字符串 | — | 覆盖宏上的固定间隔 |
-| `[cron.jobs."<任务名>"]` · `enabled` | 布尔 | `true` | 置 `false` 关闭该任务 |
+| `[app] timezone` | string | `local` | shared by trigger computation and log timestamps: `local` (host time zone) or `+HH:MM` / `-HH:MM` |
+| `[cron] shutdown_grace_ms` | integer | `5000` | grace period in milliseconds to wait for in-flight jobs on shutdown; jobs still running after it expires are forcibly aborted |
+| `[cron.jobs."<job name>"]` · `expr` | string | — | overrides the cron expression on the macro |
+| `[cron.jobs."<job name>"]` · `every` | string | — | overrides the fixed interval on the macro |
+| `[cron.jobs."<job name>"]` · `enabled` | boolean | `true` | set to `false` to disable the job |
 
 ```toml
 [app]
@@ -103,53 +111,53 @@ timezone = "+08:00"
 [cron]
 shutdown_grace_ms = 5000
 
-# 覆盖宏上的触发规则（整体替换，便于按环境调整频率）
+# Override the trigger from the macro (a full replacement, handy for tuning the frequency per environment)
 [cron.jobs."HeartbeatService::tick"]
 every = "10s"
 
-# 关闭任务
+# Disable the job
 [cron.jobs.daily_cleanup]
 enabled = false
 ```
 
-- **覆盖是整体替换**：配置给出 `expr` 或 `every` 之一，就完全采用配置的规则，不与宏默认值混用；只写 `enabled` 时触发规则沿用宏默认值。
-- 生效优先级（由 core 的配置合并顺序保证）：宏默认值 < 插件默认配置 < 用户 `add_default_config` < `application.toml` < Profile 配置（如 `application-dev.toml`），Profile 分层天然生效。
-- **启动期校验**（避免配置静默失效）：配置里出现未注册的任务名、非法表达式、或某个任务同时给出 `expr` 与 `every`，都会让应用启动失败并指出具体任务；错误信息中会列出已注册任务名。`enabled = false` 的任务不构建，也不校验其表达式。
+- **Overrides are full replacements**: as soon as the configuration provides either `expr` or `every`, the configured trigger is used as-is and is never mixed with the macro default; when only `enabled` is set, the macro default stays in effect.
+- Effective precedence (guaranteed by the configuration merge order in core): macro default < plugin default configuration < user `add_default_config` < `application.toml` < profile configuration (e.g. `application-dev.toml`), so profile layering works naturally.
+- **Startup validation** (so configuration never fails silently): an unregistered job name, an invalid expression, or a job declaring both `expr` and `every` makes the application fail at startup and points to the specific job; the error message also lists the registered job names. Jobs with `enabled = false` are not built and their expressions are not validated.
 
-## 六、运行语义
+## VI. Runtime semantics
 
-| 关注点 | 行为 |
+| Concern | Behavior |
 |---|---|
-| 触发推进 | 以上一次目标时刻为基准推进，长周期不累积漂移；某次执行耗时超过触发周期时，直接跳到当前时刻之后，**不重叠、不补跑** |
-| 并发 | 同一任务串行执行：本轮任务体结束后才开始下一轮等待 |
-| 异常隔离 | 每次触发在独立任务中执行，单次 panic 只记错误日志（含 panic 内容），后续周期照常 |
-| 关闭收编 | 停止后续触发 → 为在飞任务体保留宽限期 → 超时强制中止；收编完成后才销毁组件，因此任务体持有的组件实例不会阻碍销毁 |
+| Trigger advance | advances from the previous target instant, so long periods do not accumulate drift; when a run takes longer than the job period, the schedule jumps past the current instant — **no overlap and no catch-up** |
+| Concurrency | a job runs serially: the next wait begins only after the current job body finishes |
+| Fault isolation | every trigger runs in its own task; a single panic only logs an error (including the panic payload), and subsequent periods continue as usual |
+| Shutdown | stop further triggers → grant the grace period to in-flight job bodies → abort them forcibly on timeout; components are destroyed only after shutdown completes, so component instances held by job bodies never block destruction |
 
-调度侧日志：
+Logging on the scheduling side:
 
-| 日志 | 级别 | 含义 |
+| Log | Level | Meaning |
 |---|---|---|
-| `Scheduled job registered: [name]` | INFO | 任务已构建（启动期） |
-| `Scheduled job [name] disabled by configuration` | INFO | 被配置关闭，未构建 |
-| `No scheduled jobs registered.` | INFO | 一个任务都没注册 |
-| `Scheduled job [name] triggered` | DEBUG | 一轮触发开始 |
-| `Scheduled job [name] panicked: …` | ERROR | 任务体 panic（已隔离） |
-| `Scheduled job [name] stopped: …` | ERROR | 触发规则无法继续计算（如表达式永不匹配），该任务停止 |
-| `Scheduled job [name] exceeded the shutdown grace period; aborting` | WARN | 关闭时在飞任务超过宽限期，被强制中止 |
-| `All scheduled jobs stopped.` | INFO | 所有任务驱动已退出（关闭流程） |
+| `Scheduled job registered: [name]` | INFO | the job has been built (at startup) |
+| `Scheduled job [name] disabled by configuration` | INFO | disabled by configuration, not built |
+| `No scheduled jobs registered.` | INFO | no job was registered at all |
+| `Scheduled job [name] triggered` | DEBUG | one trigger round has started |
+| `Scheduled job [name] panicked: …` | ERROR | the job body panicked (already isolated) |
+| `Scheduled job [name] stopped: …` | ERROR | the trigger can no longer be computed (e.g. the expression never matches); the job stops |
+| `Scheduled job [name] exceeded the shutdown grace period; aborting` | WARN | an in-flight job exceeded the grace period on shutdown and was forcibly aborted |
+| `All scheduled jobs stopped.` | INFO | all job drivers have exited (shutdown flow) |
 
-调度侧不打印绝对触发时刻或倒计时——日志行的时间戳即事件时刻；任务体的业务日志由任务体自行打印。
+The scheduling side never prints absolute trigger instants or countdowns — the timestamp of a log line is the event time; business logs inside job bodies are emitted by the job bodies themselves.
 
-## 七、约束与排障
+## VII. Constraints and troubleshooting
 
-- **必须注册插件**：未注册 `SchedulePlugin` 时任务不会被调度，启动日志中也不会出现任务清单。
-- **组件方法任务要求目标类型已注册为组件**（`#[component]` / `#[provider]`），否则启动期报错。
-- **避免在工作线程里同步阻塞**：任务体中的阻塞调用（`std::thread::sleep`、同步 IO、长 CPU 计算）会占住运行时工作线程，拖慢同线程上的其它任务与定时器；配置 `[runtime] worker_thread_num = 1` 时尤其明显。
-- 常见报错：
+- **The plugin must be registered**: without `SchedulePlugin`, jobs are never scheduled and the startup log contains no job listing.
+- **Component method jobs require the target type to be registered as a component** (`#[component]` / `#[provider]`), otherwise startup fails.
+- **Avoid synchronous blocking on worker threads**: blocking calls inside a job body (`std::thread::sleep`, synchronous IO, long CPU-bound work) occupy a runtime worker thread and slow down other jobs and timers on that thread; this is especially noticeable with `[runtime] worker_thread_num = 1`.
+- Common errors:
 
-| 报错 | 原因 |
+| Error | Cause |
 |---|---|
-| `Duplicate scheduled job name: '…'` | 任务名重复，用 `name = "..."` 区分 |
-| `Unknown scheduled job(s) in [cron.jobs]: […]` | 配置里写了不存在的任务名（多为拼写错误），错误信息会列出已注册任务 |
-| `invalid cron expression '…'` / `invalid interval '…'` | 触发规则不合法 |
-| `declares both expr and every` / `declares neither expr nor every` | 触发规则给多了或一个都没给（宏上冲突表现为编译错误） |
+| `Duplicate scheduled job name: '…'` | duplicate job name; disambiguate with `name = "..."` |
+| `Unknown scheduled job(s) in [cron.jobs]: […]` | the configuration names a job that does not exist (usually a typo); the error lists the registered jobs |
+| `invalid cron expression '…'` / `invalid interval '…'` | invalid trigger |
+| `declares both expr and every` / `declares neither expr nor every` | the trigger was given twice or not at all (a conflict on the macro surfaces as a compile error) |

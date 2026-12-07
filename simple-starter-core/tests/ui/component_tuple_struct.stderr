@@ -1,0 +1,5 @@
+error: #[component] only supports structs with named fields or unit structs
+ --> tests/ui/component_tuple_struct.rs:6:1
+  |
+6 | struct TupleComponent(i32);
+  | ^^^^^^

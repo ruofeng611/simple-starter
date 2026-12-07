@@ -1,26 +1,34 @@
 # simple-starter-macro
 
-`simple-starter-macro` 提供 simple-starter 框架的全部**过程宏**，负责将声明式注解展开为组件注册、依赖注入、生命周期回调注册、路由挂载、安全资源收集等底层代码。
+English | [简体中文](README.zh-CN.md)
 
-> **注意**：本 crate 是纯过程宏 crate，用户**无需直接依赖**它——核心宏由 `simple-starter-core` 重导出，定时任务宏由 `simple-starter-schedule` 重导出，Web 宏由 `simple-starter-web` 重导出，安全宏由 `simple-starter-security` 重导出。仅在编写插件模块（需要同时使用多个模块的宏）时可能需要直接依赖。
+> **Experimental status and unsafe boundaries**
+>
+> - This is a 0.x experimental release; the public API may change in breaking ways.
+> - Trait injection produced by the macro expansion relies on the current fat-pointer layout of Rust (neither a language-standard guarantee nor a stable ABI) — run the tests before upgrading the compiler.
+> - A reconstructed vtable is valid only inside the current process; it must never be persisted or passed across processes.
 
-## 一、基本原理
+`simple-starter-macro` provides every **procedural macro** of the simple-starter framework. It expands declarative annotations into the low-level code for component registration, dependency injection, lifecycle callback registration, route mounting and security resource collection.
 
-### 1. inventory 编译期静态收集
+> **Note**: this crate is a pure procedural macro crate; users **never need to depend on it directly**. The core macros are re-exported by `simple-starter-core`, the scheduled job macros by `simple-starter-schedule`, the Web macros by `simple-starter-web` and the security macros by `simple-starter-security`. A direct dependency is only useful when you write a plugin module that needs macros from several modules at once.
 
-Rust 没有运行时反射。宏的核心思路是：**把声明式注解展开为静态注册元数据，交给 `inventory` 编译期收集**。
+## I. How it works
+
+### 1. Compile-time static collection with inventory
+
+Rust has no runtime reflection. The core idea behind the macros is: **expand each declarative annotation into static registration metadata and let `inventory` collect it at compile time**.
 
 ```rust
 #[component(name = "userService")]
 struct UserService { /* ... */ }
 ```
 
-展开为（示意）：
+expands to (illustrative):
 
 ```rust
 struct UserService { /* ... */ }
 
-// 构造元数据：依赖列表 + 构造闭包 + 生命周期闭包
+// Build the metadata: dependency list + constructor closure + lifecycle closures
 ::simple_starter_core::submit! {
     ::simple_starter_core::ComponentProcessorFactory {
         dependencies: &[],
@@ -30,9 +38,9 @@ struct UserService { /* ... */ }
         condition: None,
         constructor: || {
             let wrapper = ::simple_starter_core::ComponentWrapper::<UserService>::new(
-                /* create_fn: 组装字段注入并构造实例 */,
-                /* init_fn: 调用 init_method */,
-                /* destroy_fn: 调用 destroy_method */,
+                /* create_fn: assemble the field injections and construct the instance */,
+                /* init_fn: call init_method */,
+                /* destroy_fn: call destroy_method */,
             );
             Box::new(wrapper)
         }
@@ -40,41 +48,41 @@ struct UserService { /* ... */ }
 }
 ```
 
-应用启动时遍历 inventory 收集到的全部 `ComponentProcessorFactory`，完成注册、条件过滤、拓扑排序与创建。
+At startup the application walks every `ComponentProcessorFactory` collected by inventory and performs registration, condition filtering, topological sort and creation.
 
-### 2. 绝对路径引用运行时
+### 2. Referencing the runtime through absolute paths
 
-宏展开代码通过**绝对路径**引用运行时与兄弟模块（`::simple_starter_core::...`、`::simple_starter_web::...`、`::simple_starter_security::...`），与用户的 `use` 导入无关，任何命名空间下展开都能正确解析。
+Expanded code references the runtime and sibling modules through **absolute paths** (`::simple_starter_core::...`, `::simple_starter_web::...`, `::simple_starter_security::...`). Independent of the user's `use` imports, the expansion resolves correctly in any namespace.
 
-### 3. 条件惰性闭包
+### 3. Conditional lazy closures
 
-`condition` 参数接受任意表达式，宏将其包进惰性闭包（`Some(|| expr)`）在注册期求值一次，不受 static 初始化上下文限制：
+The `condition` parameter accepts an arbitrary expression; the macro wraps it in a lazy closure (`Some(|| expr)`) that is evaluated once at registration time and is not constrained by a static initialization context:
 
 ```rust
 #[component(condition = simple_starter_core::ComponentCondition::on_missing_trait::<dyn CacheService>())]
 pub struct DefaultCacheService;
 ```
 
-## 二、导出宏用法
+## II. Exported macros in use
 
-### 核心宏（由 simple-starter-core 重导出）
+### Core macros (re-exported by simple-starter-core)
 
-#### 1. `#[component]` —— 结构体组件
+#### 1. `#[component]` — struct components
 
-标记结构体为组件，纳入生命周期管理。支持参数：
+Marks a struct as a component and brings it under lifecycle management. Accepted parameters:
 
-| 参数 | 说明 |
+| Parameter | Description |
 |---|---|
-| `name` | 组件名（默认用结构体短名） |
-| `init_method` | 初始化方法名（注入完成后立即执行，拓扑序保证依赖组件先完成初始化）。对应签名 `async fn init(&self)`：以共享引用调用，实例所有权仍在仓库，仅能读取/借用自身 |
-| `destroy_method` | 销毁方法名（退出时按创建逆序调用）。对应签名 `async fn destroy(self)`：以「有所有权」的实例调用，可消费字段、取出内部资源 |
-| `condition` | 注册条件表达式（不满足则不注册） |
+| `name` | Component name (defaults to the short struct name) |
+| `init_method` | Name of the initialization method (runs right after injection completes; the topological order guarantees that dependencies finish initialization first). Expected signature `async fn init(&self)`: called with a shared reference while the registry still owns the instance, so it can only read or borrow itself |
+| `destroy_method` | Name of the destruction method (called in reverse creation order on exit). Expected signature `async fn destroy(self)`: called with an owned instance, so it can consume fields and move out internal resources |
+| `condition` | Registration condition expression (the component is not registered when the condition is not met) |
 
 ```rust
 #[component(name = "databaseComponent", init_method = "init", destroy_method = "disconnect")]
 struct DatabaseComponent {
-    url: String,                       // 非注入字段用 Default::default() 填充
-    #[inject] cache: Arc<dyn CacheService>,  // 注入字段见 #[inject]
+    url: String,                       // non-injected fields are filled with Default::default()
+    #[inject] cache: Arc<dyn CacheService>,  // injected fields — see #[inject]
 }
 
 impl DatabaseComponent {
@@ -83,18 +91,18 @@ impl DatabaseComponent {
 }
 ```
 
-> 注意两个方法拿到组件的形式不同：`init` 以 `&self` 共享引用调用（实例所有权仍在仓库）；`destroy` 以 `self` 所有权调用（实例已从仓库移出，可取出内部资源，如归还连接池、写回文件）。
+> Note that the two methods receive the component in different forms: `init` is called with a shared `&self` reference (the registry still owns the instance), while `destroy` is called with an owned `self` (the instance has been moved out of the registry, so it can move out internal resources such as returning a connection pool or writing back a file).
 
-#### 2. `#[provider]` —— 函数工厂
+#### 2. `#[provider]` — function factories
 
-把函数注册为组件工厂，适用于第三方库类型或需要复杂初始化的对象。函数参数自动按类型注入（规则同 `#[inject]`）；返回类型（自动剥离 `Result` 外层）即组件类型。支持参数：
+Registers a function as a component factory, which suits third-party types or objects that need non-trivial initialization. Function parameters are injected automatically by type (same rules as `#[inject]`); the return type (with any outer `Result` stripped) is the component type. Accepted parameters:
 
-| 参数 | 说明 |
+| Parameter | Description |
 |---|---|
-| `name` | 组件名（默认用类型短名） |
-| `destroy_method` | 销毁逻辑（函数路径或闭包表达式） |
-| `condition` | 注册条件表达式（不满足则不注册） |
-| `primary` | 无值标记，声明该实例为返回类型的**首要实例**（见下） |
+| `name` | Component name (defaults to the short type name) |
+| `destroy_method` | Destruction logic (function path or closure expression) |
+| `condition` | Registration condition expression (the component is not registered when the condition is not met) |
+| `primary` | Valueless marker declaring this instance the **primary instance** of the return type (see below) |
 
 ```rust
 #[provider(destroy_method = db_destroy)]
@@ -106,10 +114,10 @@ async fn db_factory(cfg: Arc<DbConfig>) -> Result<DatabaseConnection, DbErr> {
 async fn db_destroy(db: DatabaseConnection) -> anyhow::Result<()> { Ok(()) }
 ```
 
-**`primary` 标记**：同类型有多个实例时，声明按类型获取（`get_component::<T>()`）时优先返回的那个。同一类型至多一个 primary。仅 `#[provider]` 支持——同类型多实例只能由多个工厂函数产生；`#[component]` / `#[configuration]` 一个类型只有一个实例，无需声明。
+**The `primary` marker**: when a type has several instances, declares the one returned first for by-type lookup (`get_component::<T>()`). At most one primary per type. Only `#[provider]` supports it — multiple instances of one type can only come from multiple factory functions; `#[component]` / `#[configuration]` produce exactly one instance per type, so no marker is needed.
 
 ```rust
-// 两个同类型实例，mainDb 是按类型获取时的首要实例
+// Two instances of the same type; mainDb is the primary one for by-type lookup
 #[provider(name = "mainDb", primary)]
 async fn create_main_db() -> anyhow::Result<Database> { /* ... */ }
 
@@ -118,34 +126,34 @@ async fn create_backup_db() -> anyhow::Result<Database> { /* ... */ }
 
 #[component]
 struct UserService {
-    #[inject] db: Arc<Database>,               // 优先注入 mainDb（primary）
-    #[inject(name = "backupDb")] backup: Arc<Database>, // 按名注入
+    #[inject] db: Arc<Database>,               // injects mainDb (the primary) preferentially
+    #[inject(name = "backupDb")] backup: Arc<Database>, // injected by name
 }
 ```
 
-**参数注入**：provider 函数参数**默认全部注入**（`#[inject]` 标记可选，仅作声明）；支持按类型与按名两种方式：
+**Parameter injection**: provider function parameters are **all injected by default** (`#[inject]` is optional and purely declarative); both by-type and by-name injection are supported:
 
-| 参数形态 | 行为 |
+| Parameter shape | Behavior |
 |---|---|
-| `Arc<T>` | 按具体类型注入（primary 优先 → 短名快速路径 → 唯一实例兜底） |
-| `Arc<T>` + `#[inject(name = "x")]` | 按组件名精确注入 |
-| `Arc<dyn Trait>` | 按 trait 注入唯一实现（多个实现报错） |
-| `Arc<dyn Trait>` + `#[inject(name = "x")]` | 按 trait + 组件名注入指定实现 |
-| `Vec<Arc<dyn Trait>>` | 收集该 trait 全部实现（带 `#[inject(name = ...)]` 会编译报错） |
+| `Arc<T>` | inject by concrete type (primary first → short-name fast path → fall back to the unique instance) |
+| `Arc<T>` + `#[inject(name = "x")]` | inject precisely by component name |
+| `Arc<dyn Trait>` | inject the unique implementation of the trait (an error if several exist) |
+| `Arc<dyn Trait>` + `#[inject(name = "x")]` | inject the implementation selected by trait + component name |
+| `Vec<Arc<dyn Trait>>` | collect every implementation of the trait (combining it with `#[inject(name = ...)]` is a compile error) |
 
 ```rust
 #[provider]
 async fn report_service(
-    cfg: Arc<DbConfig>,                                        // 按类型注入
-    #[inject(name = "backupDb")] backup: Arc<Database>,        // 按名注入具体类型
-    #[inject(name = "JsonParser")] json: Arc<dyn FileParser>,  // 按名注入 trait 实现
-    all: Vec<Arc<dyn FileParser>>,                             // 收集全部实现
+    cfg: Arc<DbConfig>,                                        // injected by type
+    #[inject(name = "backupDb")] backup: Arc<Database>,        // concrete type injected by name
+    #[inject(name = "JsonParser")] json: Arc<dyn FileParser>,  // trait implementation injected by name
+    all: Vec<Arc<dyn FileParser>>,                             // collect all implementations
 ) -> anyhow::Result<ReportService> { /* ... */ }
 ```
 
-#### 3. `#[configuration]` —— 配置组件
+#### 3. `#[configuration]` — configuration components
 
-将结构体注册为配置组件：启动时从全局配置（TOML）按 `prefix` 反序列化，要求结构体实现 `serde::Deserialize`。单参数简写：`#[configuration("server.http")]`；完整写法支持 `name` 与 `condition`。
+Registers a struct as a configuration component: at startup it is deserialized from the global configuration (TOML) using `prefix`, so the struct must implement `serde::Deserialize`. Single-argument shorthand: `#[configuration("server.http")]`; the full form also supports `name` and `condition`.
 
 ```rust
 #[derive(serde::Deserialize)]
@@ -153,29 +161,29 @@ async fn report_service(
 struct DbConfig { url: String }
 ```
 
-#### 4. `#[inject]` —— 依赖注入标记
+#### 4. `#[inject]` — dependency injection marker
 
-作用于组件字段或 provider 参数。支持形式：
+Applies to component fields or provider parameters. Supported forms:
 
-| 形式 | 语义 |
+| Form | Meaning |
 |---|---|
-| `#[inject]` | 按类型注入（该类型声明了 primary 时优先返回 primary） |
-| `#[inject("name")]` / `#[inject(name = "name")]` | 按名称注入 |
+| `#[inject]` | inject by type (when a primary instance is declared for that type, the primary instance wins) |
+| `#[inject("name")]` / `#[inject(name = "name")]` | inject by name |
 
-配合类型形态：`Arc<T>`（具体类型）、`Arc<dyn Trait>`（trait 唯一实现 / 按名称指定实现）、`Vec<Arc<dyn Trait>>`（全部实现，不可按名）。
+Together with the type shape: `Arc<T>` (concrete type), `Arc<dyn Trait>` (the unique trait implementation / a name-selected implementation), `Vec<Arc<dyn Trait>>` (all implementations, name selection not allowed).
 
 ```rust
 #[component]
 struct ParserController {
-    #[inject] json: Arc<dyn FileParser>,                 // 唯一实现
-    #[inject(name = "CsvFileParser")] csv: Arc<dyn FileParser>, // 指定实现
-    #[inject] all: Vec<Arc<dyn FileParser>>,             // 全部实现
+    #[inject] json: Arc<dyn FileParser>,                 // the unique implementation
+    #[inject(name = "CsvFileParser")] csv: Arc<dyn FileParser>, // a specific implementation
+    #[inject] all: Vec<Arc<dyn FileParser>>,             // all implementations
 }
 ```
 
-#### 5. `#[injectable]` —— trait 实现注册
+#### 5. `#[injectable]` — trait implementation registration
 
-作用于 `impl Trait for Type` 块，注册 trait → 实现映射：`trait_type_id` + `impl_type_id` + 类型擦除 accessor（记录 coercion 瞬间的真实 vtable，供 trait 还原）。
+Applies to an `impl Trait for Type` block and registers the trait → implementation mapping: `trait_type_id` + `impl_type_id` + a type-erased accessor (recording the real vtable at the instant of coercion so the trait object can be reconstructed).
 
 ```rust
 #[injectable]
@@ -184,16 +192,16 @@ impl FileParser for JsonParser {
 }
 ```
 
-#### 6. `#[lifecycle]` —— 容器级周期回调
+#### 6. `#[lifecycle]` — container-level lifecycle callbacks
 
-作用于 `impl ComponentLifecycle for Type` 块，注册容器级批次回调（两个方法均有默认空实现，按需覆写）：
+Applies to an `impl ComponentLifecycle for Type` block and registers container-level batch callbacks (both methods have an empty default implementation; override as needed):
 
-| 方法 | 时机 |
+| Method | Timing |
 |---|---|
-| `after_all_ready(&self, container)` | 全部组件 create + init 完成后，按创建序正序批次执行 |
-| `before_destroy(&self, container)` | 全部组件准备销毁前，按创建序逆序批次执行（此时全局缓存未清空、全部组件存活可互相解析） |
+| `after_all_ready(&self, container)` | after every component has been created + initialized, runs as a batch in forward creation order |
+| `before_destroy(&self, container)` | before any component is destroyed, runs as a batch in reverse creation order (the global cache is still populated and all components are alive and mutually resolvable) |
 
-签名带容器 `Arc` 引用（与 `AppContext::container()` 返回形态一致），回调内 deref 直接查询任意组件；需传播所有权时显式 clone。
+The signature carries an `Arc` reference to the container (matching what `AppContext::container()` returns), so callbacks can deref it to query any component directly; clone explicitly when ownership must be propagated.
 
 ```rust
 #[lifecycle]
@@ -209,9 +217,9 @@ impl ComponentLifecycle for DatabaseComponent {
 }
 ```
 
-#### 7. `#[event_listener]` —— 事件监听器
+#### 7. `#[event_listener]` — event listeners
 
-作用于 `impl EventListener<E> for Type` 块，将实现组件注册为该事件类型的监听器：发布器在容器就绪批次（`after_all_ready`）自动收集，事件发布时广播（详见 core README 事件系统）。监听器仅作为回调组件被发布器收集，**不参与 trait 注入**（无需 `#[injectable]`）。
+Applies to an `impl EventListener<E> for Type` block and registers the implementing component as a listener for that event type: the publisher collects it automatically in the container-ready batch (`after_all_ready`) and broadcasts events when they are published (see the event system section of the core README). Listeners are collected by the publisher purely as callback components and **do not take part in trait injection** (no `#[injectable]` required).
 
 ```rust
 #[component]
@@ -223,24 +231,24 @@ impl EventListener<UserLoginEvent> for LoginListener {
 }
 ```
 
-### 定时任务宏（由 simple-starter-schedule 重导出）
+### Scheduled job macros (re-exported by simple-starter-schedule)
 
-| 宏 | 作用 |
+| Macro | Purpose |
 |---|---|
-| `#[cron_job]` | 自由函数定时任务：`expr` / `every` / `name` 参数，触发规则可留空由配置提供 |
-| `#[scheduled]` | 组件 `impl` 块级任务声明：块内带 `#[cron_job(...)]` 标记的方法成为任务体 |
+| `#[cron_job]` | scheduled job from a free function: `expr` / `every` / `name` parameters; the trigger may be left empty and supplied by configuration |
+| `#[scheduled]` | job declarations on a component `impl` block: methods inside the block marked with `#[cron_job(...)]` become the job bodies |
 
 ```rust
 use simple_starter_schedule::{cron_job, scheduled};
 
-// 自由函数形态：无参 async fn
+// Free function form: a parameterless async fn
 #[cron_job("*/5 * * * * *")]
 async fn heartbeat_task() { tracing::info!("心跳检查"); }
 
 #[cron_job(every = "30s")]
 async fn poll_task() { /* ... */ }
 
-// 组件方法形态：任务体是方法本身，其依赖由所属组件在装配期注入
+// Component method form: the job body is the method itself, and its dependencies are injected into the owning component during assembly
 #[component]
 pub struct HeartbeatService {
     #[inject]
@@ -254,29 +262,29 @@ impl HeartbeatService {
 }
 ```
 
-两种形态均要求 `async`；自由函数不得有参数，方法仅接收 `&self` 且返回 `()`。
-任务体不接收触发参数，触发规则由宏默认值与配置共同决定。
+Both forms must be `async`; free functions must not take parameters, and methods take only `&self` and return `()`.
+Job bodies never receive trigger arguments — the trigger is decided jointly by the macro default and the configuration.
 
-### Web 宏（由 simple-starter-web 重导出）
+### Web macros (re-exported by simple-starter-web)
 
-| 宏 | 作用 | 详见 |
+| Macro | Purpose | Details |
 |---|---|---|
-| `#[get]` / `#[post]` / `#[put]` / `#[delete]` | 自由函数路由注册（`path` / `state` 参数） | [web README](../simple-starter-web/README.md) |
-| `#[rest_controller]` | impl 块级 REST 控制器（基础路径 + 方法批量注册） | [web README](../simple-starter-web/README.md) |
-| `#[get_mapping]` / `#[post_mapping]` / `#[put_mapping]` / `#[delete_mapping]` | 控制器方法级路由标记 | [web README](../simple-starter-web/README.md) |
-| `#[json_response]` | 将 handler 返回值自动包装为 `axum::Json<T>` | [web README](../simple-starter-web/README.md) |
+| `#[get]` / `#[post]` / `#[put]` / `#[delete]` | route registration for free functions (`path` / `state` parameters) | [web README](../simple-starter-web/README.md) |
+| `#[rest_controller]` | block-level REST controller on an impl block (base path + batch method registration) | [web README](../simple-starter-web/README.md) |
+| `#[get_mapping]` / `#[post_mapping]` / `#[put_mapping]` / `#[delete_mapping]` | route markers on controller methods | [web README](../simple-starter-web/README.md) |
+| `#[json_response]` | wraps a handler's return value into `axum::Json<T>` automatically | [web README](../simple-starter-web/README.md) |
 
-### 安全宏（由 simple-starter-security 重导出）
+### Security macros (re-exported by simple-starter-security)
 
-| 宏 | 作用 | 详见 |
+| Macro | Purpose | Details |
 |---|---|---|
-| `#[security]` | 自由函数安全资源注册（配合路由宏） | [security README](../simple-starter-security/README.md) |
-| `#[security_controller]` | impl 块级安全模块标记（配合 `#[rest_controller]`） | [security README](../simple-starter-security/README.md) |
-| `#[security_resource]` | 方法级资源标记（显式标记才注册） | [security README](../simple-starter-security/README.md) |
+| `#[security]` | security resource registration for free functions (used with the route macros) | [security README](../simple-starter-security/README.md) |
+| `#[security_controller]` | marks an impl block as a security module (used with `#[rest_controller]`) | [security README](../simple-starter-security/README.md) |
+| `#[security_resource]` | method-level resource marker (resources are registered only when marked explicitly) | [security README](../simple-starter-security/README.md) |
 
-## 三、组合使用示例
+## III. Combined usage example
 
-以下示例串联多个宏实现一个 Controller：
+The following example chains several macros into a single controller:
 
 ```rust
 use simple_starter_core::{component, inject};
@@ -308,4 +316,4 @@ impl StudentController {
 }
 ```
 
-展开后：`StudentController` 注册为组件并注入 `StudentService`；`#[rest_controller]` 为方法生成 Axum 路由 handler 并注册 `RouteFactory`；`#[security_controller]` + `#[security_resource]` 注册 `ResourceEntry` 安全资源。
+After expansion: `StudentController` is registered as a component and gets `StudentService` injected; `#[rest_controller]` generates an Axum route handler for each method and registers a `RouteFactory`; `#[security_controller]` + `#[security_resource]` register `ResourceEntry` security resources.

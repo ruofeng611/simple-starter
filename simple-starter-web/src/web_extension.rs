@@ -1,3 +1,13 @@
+//! Definition of the Web plugin extension points.
+//!
+//! Provides `WebExtensionRegistry`, which collects the router modifiers,
+//! middleware and custom listeners registered by other plugins and consumes them uniformly before the Web service starts.
+//!
+//! The registry is placed into the application context through `Application::insert_extension`,
+//! which enables decoupled collaboration between plugins.
+//!
+//! ---
+//!
 //! Web 插件扩展点定义。
 //!
 //! 提供 `WebExtensionRegistry`，用于收集其他插件注册的路由修改器、
@@ -7,22 +17,63 @@
 //! 实现插件间的解耦协作。
 
 use axum::Router;
-use simple_starter_core::anyhow;
 use simple_starter_core::Injectable;
+use simple_starter_core::anyhow;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
+/// Type alias for a router modifier.
+///
+/// Invoked after all routes have been merged and before `base_path` is applied.
+///
+/// ---
+///
 /// 路由修改器类型别名。
 ///
 /// 在所有路由合并完成后、`base_path` 应用前调用。
 type RouterModifier = Box<dyn FnOnce(Router) -> Router + Send>;
 
+/// Type alias for a middleware applier.
+///
+/// Applies a `tower::Layer` to the Router through a closure, avoiding the generic type-erasure problem of `Layer`.
+///
+/// ---
+///
 /// 中间件应用器类型别名。
 ///
 /// 通过闭包将 `tower::Layer` 应用到 Router，规避 Layer 泛型类型擦除问题。
 type MiddlewareApplier = Box<dyn FnOnce(Router) -> Router + Send>;
 
+/// TCP listener factory.
+///
+/// Responsible for building a `TcpListener` from a listen address and port. The default implementation [`DefaultTcpListenerFactory`] binds directly;
+/// users can register a component that provides a custom implementation such as TLS/HTTPS or Unix Domain Socket (which automatically overrides the default implementation).
+///
+/// # Usage
+/// Implement this trait and register the implementation as a component to override the default implementation automatically (the default implementation uses conditional registration and steps aside once a user implementation is provided):
+///
+/// ```no_run
+/// use async_trait::async_trait;
+/// use simple_starter_core::{component, injectable};
+/// use simple_starter_web::TcpListenerFactory;
+/// use tokio::net::TcpListener;
+///
+/// #[component]
+/// pub struct TlsListenerFactory;
+///
+/// #[injectable]
+/// #[async_trait]
+/// impl TcpListenerFactory for TlsListenerFactory {
+///     async fn bind(&self, host: &str, port: u16) -> simple_starter_core::anyhow::Result<TcpListener> {
+///         // Build the TLS / UDS listener here
+///         todo!()
+///     }
+/// }
+/// ```
+///
+/// ---
+///
 /// TCP 监听器工厂。
 ///
 /// 负责将监听地址与端口构建为 `TcpListener`。默认实现 [`DefaultTcpListenerFactory`] 为直连绑定，
@@ -31,12 +82,17 @@ type MiddlewareApplier = Box<dyn FnOnce(Router) -> Router + Send>;
 /// # 使用方式
 /// 实现本 trait 并注册为组件，即可自动覆盖默认实现（默认实现带条件注册，用户提供实现时自动退位）：
 ///
-/// ```ignore
-/// #[simple_starter_core::component]
+/// ```no_run
+/// use async_trait::async_trait;
+/// use simple_starter_core::{component, injectable};
+/// use simple_starter_web::TcpListenerFactory;
+/// use tokio::net::TcpListener;
+///
+/// #[component]
 /// pub struct TlsListenerFactory;
 ///
-/// #[simple_starter_core::injectable]
-/// #[async_trait::async_trait]
+/// #[injectable]
+/// #[async_trait]
 /// impl TcpListenerFactory for TlsListenerFactory {
 ///     async fn bind(&self, host: &str, port: u16) -> simple_starter_core::anyhow::Result<TcpListener> {
 ///         // 在此构建 TLS / UDS 监听器
@@ -46,10 +102,21 @@ type MiddlewareApplier = Box<dyn FnOnce(Router) -> Router + Send>;
 /// ```
 #[async_trait::async_trait]
 pub trait TcpListenerFactory: Injectable {
+    /// Builds the listener for the given address and port.
+    ///
+    /// ---
+    ///
     /// 按地址与端口构建监听器。
     async fn bind(&self, host: &str, port: u16) -> anyhow::Result<TcpListener>;
 }
 
+/// Default TCP listener factory.
+///
+/// Binds a TCP listener directly. Participates in component assembly through conditional registration: when the user provides
+/// no [`TcpListenerFactory`] implementation this default implementation is registered; otherwise it steps aside in favor of the user implementation.
+///
+/// ---
+///
 /// 默认 TCP 监听器工厂。
 ///
 /// 直接绑定 TCP 监听。以条件注册方式参与组件装配：当用户未提供任何
@@ -61,15 +128,21 @@ pub struct DefaultTcpListenerFactory;
 #[async_trait::async_trait]
 impl TcpListenerFactory for DefaultTcpListenerFactory {
     async fn bind(&self, host: &str, port: u16) -> anyhow::Result<TcpListener> {
-        let addr: SocketAddr = format!("{}:{}", host, port)
-            .parse()
-            .map_err(|e| anyhow::anyhow!("Invalid host:port configuration: {}:{} ({})", host, port, e))?;
+        let addr: SocketAddr = format!("{}:{}", host, port).parse().map_err(|e| {
+            anyhow::anyhow!("Invalid host:port configuration: {}:{} ({})", host, port, e)
+        })?;
         TcpListener::bind(&addr)
             .await
             .map_err(|e| anyhow::anyhow!("Failed to bind TCP listener: {}", e))
     }
 }
 
+/// Web extension registry.
+///
+/// Holds every extension item registered from the outside and is consumed uniformly by `WebPlugin` before the Web service starts.
+///
+/// ---
+///
 /// Web 扩展注册表。
 ///
 /// 持有所有由外部注册的扩展项，在 Web 服务启动前由 WebPlugin 统一消费。
@@ -77,6 +150,10 @@ pub struct WebExtensionRegistry {
     router_modifiers: Vec<RouterModifier>,
     middleware_appliers: Vec<MiddlewareApplier>,
     listener_factory: Option<Arc<dyn TcpListenerFactory>>,
+    /// Service scheme prefix, used for log output (for example, "http", "https")
+    ///
+    /// ---
+    ///
     /// 服务协议前缀，用于日志输出（如 "http"、"https"）
     server_scheme: String,
 }
@@ -91,6 +168,12 @@ impl WebExtensionRegistry {
         }
     }
 
+    /// Sets the service scheme prefix.
+    ///
+    /// Defaults to `"http"`; when TLS/HTTPS is enabled it is recommended to set it to `"https"`.
+    ///
+    /// ---
+    ///
     /// 设置服务协议前缀。
     ///
     /// 默认值为 `"http"`，若启用了 TLS/HTTPS，建议设置为 `"https"`。
@@ -102,6 +185,26 @@ impl WebExtensionRegistry {
         &self.server_scheme
     }
 
+    /// Registers a router modifier.
+    ///
+    /// The modifier is invoked after all routes have been merged and before `base_path` is applied.
+    ///
+    /// # Usage
+    /// Typically called during the `assemble` phase of a custom plugin, after obtaining the registry from the application context:
+    ///
+    /// ```no_run
+    /// use simple_starter_core::AppContext;
+    /// use simple_starter_web::WebExtensionRegistry;
+    ///
+    /// fn add_fallback(ctx: &mut AppContext) {
+    ///     if let Some(registry) = ctx.get_extension_mut::<WebExtensionRegistry>() {
+    ///         registry.add_router_modifier(|router| router);
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// ---
+    ///
     /// 注册一个路由修改器。
     ///
     /// 修改器会在所有路由合并完成后、`base_path` 应用前调用。
@@ -109,9 +212,15 @@ impl WebExtensionRegistry {
     /// # 使用方式
     /// 通常在自定义插件的 `assemble` 阶段通过应用上下文获取注册表后调用：
     ///
-    /// ```ignore
-    /// ctx.get_extension_mut::<WebExtensionRegistry>()?
-    ///     .add_router_modifier(|router| router.fallback(fallback_handler));
+    /// ```no_run
+    /// use simple_starter_core::AppContext;
+    /// use simple_starter_web::WebExtensionRegistry;
+    ///
+    /// fn add_fallback(ctx: &mut AppContext) {
+    ///     if let Some(registry) = ctx.get_extension_mut::<WebExtensionRegistry>() {
+    ///         registry.add_router_modifier(|router| router);
+    ///     }
+    /// }
     /// ```
     pub fn add_router_modifier<F>(&mut self, modifier: F)
     where
@@ -120,6 +229,27 @@ impl WebExtensionRegistry {
         self.router_modifiers.push(Box::new(modifier));
     }
 
+    /// Registers a middleware applier.
+    ///
+    /// The applier runs after `base_path` has been applied and before the framework's own `TraceLayer`.
+    ///
+    /// # Usage
+    /// Typically called during the `assemble` phase of a custom plugin, after obtaining the registry from the application context:
+    ///
+    /// ```no_run
+    /// use simple_starter_core::AppContext;
+    /// use simple_starter_web::WebExtensionRegistry;
+    /// use tower_http::trace::TraceLayer;
+    ///
+    /// fn add_trace_layer(ctx: &mut AppContext) {
+    ///     if let Some(registry) = ctx.get_extension_mut::<WebExtensionRegistry>() {
+    ///         registry.add_middleware(|router| router.layer(TraceLayer::new_for_http()));
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// ---
+    ///
     /// 注册一个中间件应用器。
     ///
     /// 应用器会在 `base_path` 应用之后、框架自带的 `TraceLayer` 之前执行。
@@ -127,9 +257,16 @@ impl WebExtensionRegistry {
     /// # 使用方式
     /// 通常在自定义插件的 `assemble` 阶段通过应用上下文获取注册表后调用：
     ///
-    /// ```ignore
-    /// ctx.get_extension_mut::<WebExtensionRegistry>()?
-    ///     .add_middleware(|router| router.layer(CompressionLayer::new()));
+    /// ```no_run
+    /// use simple_starter_core::AppContext;
+    /// use simple_starter_web::WebExtensionRegistry;
+    /// use tower_http::trace::TraceLayer;
+    ///
+    /// fn add_trace_layer(ctx: &mut AppContext) {
+    ///     if let Some(registry) = ctx.get_extension_mut::<WebExtensionRegistry>() {
+    ///         registry.add_middleware(|router| router.layer(TraceLayer::new_for_http()));
+    ///     }
+    /// }
     /// ```
     pub fn add_middleware<F>(&mut self, applier: F)
     where
@@ -138,6 +275,12 @@ impl WebExtensionRegistry {
         self.middleware_appliers.push(Box::new(applier));
     }
 
+    /// Injects the listener factory component.
+    ///
+    /// Injected by `WebPlugin::finalize` after obtaining it from the component repository (the default implementation or a user override).
+    ///
+    /// ---
+    ///
     /// 注入监听器工厂组件。
     ///
     /// 由 `WebPlugin::finalize` 从组件仓库获取后注入（默认实现或用户覆盖）。

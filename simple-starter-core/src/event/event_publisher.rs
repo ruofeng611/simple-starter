@@ -1,10 +1,15 @@
+//! Event publisher: the trait and its default implementation (built into the
+//! framework, registered conditionally).
+//!
+//! ---
+//!
 //! 事件发布器：trait + 默认实现（框架内置，条件注册）。
 
-use crate::model::component::Injectable;
-use crate::model::component::ComponentContainer;
-use crate::model::component::ComponentLifecycle;
 use crate::event::app_event::{AppEvent, EventListenerRegistration};
 use crate::event::event_listener::AnyEventListener;
+use crate::model::component::ComponentContainer;
+use crate::model::component::ComponentLifecycle;
+use crate::model::component::Injectable;
 use crate::utils::freeze_cell::FreezeCell;
 use crate::{component, injectable, lifecycle};
 use async_trait::async_trait;
@@ -12,6 +17,18 @@ use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// Event publisher trait.
+///
+/// Components obtain it by injection via `#[inject] Arc<dyn EventPublisher>`.
+/// It must explicitly extend `Injectable` (a framework constraint: the
+/// super trait of injectable traits).
+///
+/// The core method stays dyn-compatible (no generic parameters) so that the
+/// vtable of `dyn EventPublisher` can be generated; typed convenience methods
+/// are provided by [`EventPublisherExt`].
+///
+/// ---
+///
 /// 事件发布器 trait。
 ///
 /// 组件通过 `#[inject] Arc<dyn EventPublisher>` 注入使用。
@@ -21,6 +38,14 @@ use std::sync::Arc;
 /// 类型化便捷方法见 [`EventPublisherExt`]。
 #[async_trait]
 pub trait EventPublisher: Injectable {
+    /// Publishes an event: synchronously broadcasts it to every listener of that event type.
+    ///
+    /// Receives the type-erased `Arc<dyn AppEvent>` and dispatches it by the
+    /// `type_id` of the concrete event type. A failure in a single listener is
+    /// only logged and does not interrupt the broadcast.
+    ///
+    /// ---
+    ///
     /// 发布事件：同步广播给该事件类型的所有监听器。
     ///
     /// 接收类型擦除后的 `Arc<dyn AppEvent>`，按具体事件类型的 `type_id`
@@ -28,6 +53,15 @@ pub trait EventPublisher: Injectable {
     async fn publish(&self, event: Arc<dyn AppEvent>) -> anyhow::Result<()>;
 }
 
+/// Typed convenience extension of [`EventPublisher`].
+///
+/// Generic methods cannot live on `EventPublisher` itself: they would break
+/// dyn compatibility and make the vtable of `dyn EventPublisher` impossible to
+/// generate. They are therefore provided by an extension trait, and a blanket
+/// impl makes them available to all implementors.
+///
+/// ---
+///
 /// [`EventPublisher`] 的类型化便捷扩展。
 ///
 /// 泛型方法不能定义在 `EventPublisher` 上：会破坏 dyn 兼容性，
@@ -35,6 +69,10 @@ pub trait EventPublisher: Injectable {
 /// blanket impl 对所有实现者生效。
 #[async_trait]
 pub trait EventPublisherExt: EventPublisher {
+    /// Publishes the concrete event `E` (erased automatically to `Arc<dyn AppEvent>` for dispatch).
+    ///
+    /// ---
+    ///
     /// 发布具体事件 `E`（自动擦除为 `Arc<dyn AppEvent>` 分派）。
     async fn publish_event<E: AppEvent>(&self, event: E) -> anyhow::Result<()> {
         self.publish(Arc::new(event)).await
@@ -43,6 +81,24 @@ pub trait EventPublisherExt: EventPublisher {
 
 impl<T: EventPublisher + ?Sized> EventPublisherExt for T {}
 
+/// Default event publisher.
+///
+/// Conditional registration: this default implementation is registered only when
+/// the user provides no [`EventPublisher`] implementation; otherwise it steps
+/// aside automatically in favor of the user implementation (the
+/// `on_missing_trait` semantics).
+///
+/// The component name is explicitly set to `defaultEventPublisher` (instead of the
+/// struct's default name), following the naming constraint for plugin default
+/// implementations so that it never collides at registration time with a
+/// user-defined struct of the same name.
+///
+/// The listener index is a snapshot of strong references (see the
+/// [`DefaultEventPublisher::listeners`] field documentation): it is collected and
+/// frozen in the `after_all_ready` batch and cleared in the `before_destroy` batch.
+///
+/// ---
+///
 /// 默认事件发布器。
 ///
 /// 条件注册：仅当用户未提供任何 [`EventPublisher`] 实现时注册本默认实现，
@@ -58,6 +114,20 @@ impl<T: EventPublisher + ?Sized> EventPublisherExt for T {}
     condition = crate::ComponentCondition::on_missing_trait::<dyn EventPublisher>()
 )]
 pub(crate) struct DefaultEventPublisher {
+    /// Event type → listener list (collection order preserved).
+    ///
+    /// Lifecycle: collected once in the `after_all_ready` batch (filled via `get_mut`)
+    /// → frozen (zero-lock reads during runtime dispatch) → cleared once in the
+    /// `before_destroy` batch (releases all strong references to listeners and breaks
+    /// the "listener ↔ publisher" reference cycle).
+    /// The list is carried as `Arc<Vec<_>>`: `publish` clones the outer Arc (a single
+    /// refcount bump, zero heap allocation) and then dispatches across await points —
+    /// during dispatch the data is kept alive by the Arc count, no borrow crosses an
+    /// await, and the concurrency window between clearing at destruction time and a
+    /// new read only exists for an instant inside `get`.
+    ///
+    /// ---
+    ///
     /// 事件类型 → 监听器列表（保持收集顺序）。
     ///
     /// 生命周期：`after_all_ready` 批次收集一次（`get_mut` 填充）→ 冻结
@@ -66,10 +136,26 @@ pub(crate) struct DefaultEventPublisher {
     /// 列表以 `Arc<Vec<_>>` 承载：`publish` 克隆外层 Arc（单次计数、零堆
     /// 分配）后跨 await 分派——分派期间数据由 Arc 计数保活，借用不跨
     /// await，销毁期清空与新读的并发窗口仅存在于 get 内部瞬间。
-    listeners: FreezeCell<HashMap<TypeId, Arc<Vec<Arc<dyn AnyEventListener>>>>>,
+    listeners: FreezeCell<ListenerIndex>,
 }
 
+/// Listener index: event type → listener list (`Arc<Vec<_>>` enables allocation-free
+/// clones during dispatch)
+///
+/// ---
+///
+/// 监听器索引：事件类型 → 监听器列表（`Arc<Vec<_>>` 供分派期零分配克隆）
+type ListenerIndex = HashMap<TypeId, Arc<Vec<Arc<dyn AnyEventListener>>>>;
+
 impl DefaultEventPublisher {
+    /// Collects every listener registered by `#[event_listener]` and builds the event type index.
+    ///
+    /// Called by this component's `after_all_ready` batch (a frozen-view query after
+    /// all container components have been created): `trait_obj_cache` and
+    /// `type_instance_names` are already populated, so collection always hits.
+    ///
+    /// ---
+    ///
     /// 收集所有 `#[event_listener]` 注册的监听器，构建事件类型索引。
     ///
     /// 由本组件 `after_all_ready` 批次调用（容器全部组件 create 完成后的
@@ -117,6 +203,17 @@ impl DefaultEventPublisher {
     }
 }
 
+/// Container-level lifecycle: when the listener index is collected and cleared
+///
+/// - [`ComponentLifecycle::after_all_ready`]: collects the listeners once all
+///   components are ready and freezes the index (runtime dispatch is lock-free from
+///   then on)
+/// - [`ComponentLifecycle::before_destroy`]: clears the listener strong references
+///   before destruction, breaking the "listener ↔ publisher" reference cycle (the
+///   Arc count of each component drops to 1 when it is destroyed)
+///
+/// ---
+///
 /// 容器级生命周期：监听器索引的收集与清空时机
 ///
 /// - [`ComponentLifecycle::after_all_ready`]：全部组件就绪后收集监听器并

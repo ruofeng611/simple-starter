@@ -27,48 +27,115 @@ use tracing_subscriber::{EnvFilter, Layer, Registry, fmt, registry};
 
 // ==================== Application 专属类型（构建期资源签名）====================
 
+/// Tokio runtime factory function signature
+///
+/// Creates a Tokio runtime instance.
+///
+/// ---
+///
 /// Tokio 运行时工厂函数签名
 ///
 /// 创建 Tokio 运行时实例。
-pub(crate) type TokioRuntimeFactory = Box<dyn FnOnce() -> anyhow::Result<tokio::runtime::Runtime> + Send>;
+pub(crate) type TokioRuntimeFactory =
+    Box<dyn FnOnce() -> anyhow::Result<tokio::runtime::Runtime> + Send>;
 
+/// Log layer factory function signature
+///
+/// Creates a log layer instance.
+///
+/// ---
+///
 /// 日志层工厂函数签名
 ///
 /// 创建日志层实例。
-pub(crate) type LogLayersFactory = Box<dyn FnOnce() -> Box<dyn Layer<Registry> + Send + Sync> + Send>;
+pub(crate) type LogLayersFactory =
+    Box<dyn FnOnce() -> Box<dyn Layer<Registry> + Send + Sync> + Send>;
 
+/// Startup hook function signature
+///
+/// Executed after the plugins' finalize and before background tasks are consumed; receives the
+/// application context (`&mut AppContext`), so the hook can query components, read configuration, and
+/// register background tasks.
+/// Futures inside the closure must be 'static; clone the Arcs first when the container/configuration
+/// must be accessed.
+///
+/// ---
+///
 /// 启动钩子函数签名
 ///
 /// 在插件 finalize 之后、后台任务消费之前执行，接收应用上下文
 /// （`&mut AppContext`）：可在钩子内查询组件、读取配置、注册后台任务。
 /// 闭包内的 Future 要求 'static，需访问容器/配置时先 clone Arc。
-pub(crate) type StartupHook = Box<dyn FnOnce(&mut AppContext) -> BoxFuture<anyhow::Result<()>> + Send>;
+pub(crate) type StartupHook =
+    Box<dyn FnOnce(&mut AppContext) -> BoxFuture<anyhow::Result<()>> + Send>;
 
+/// Shutdown hook function signature
+///
+/// Executed before components are destroyed; receives the application context (`&mut AppContext`), so
+/// the hook can query components and read configuration for pre-cleanup handling.
+/// Futures inside the closure must be 'static; clone the Arcs first when the container/configuration
+/// must be accessed.
+///
+/// ---
+///
 /// 关闭钩子函数签名
 ///
 /// 在组件销毁之前执行，接收应用上下文（`&mut AppContext`）：可在钩子内
 /// 查询组件、读取配置做清理前处理。闭包内的 Future 要求 'static，
 /// 需访问容器/配置时先 clone Arc。
-pub(crate) type ShutdownHook = Box<dyn FnOnce(&mut AppContext) -> BoxFuture<anyhow::Result<()>> + Send>;
+pub(crate) type ShutdownHook =
+    Box<dyn FnOnce(&mut AppContext) -> BoxFuture<anyhow::Result<()>> + Send>;
 
 // ==================== Application 配置映射结构 ====================
 
+/// Basic application configuration
+///
+/// Corresponds to the `[app]` section in TOML
+///
+/// ---
+///
 /// 应用基础配置
 ///
 /// 对应 TOML 中的 `[app]` 节
 #[derive(Deserialize, Debug)]
 pub(crate) struct AppConfig {
+    /// Activated environment profile (e.g. "dev", "prod"); corresponds to loading
+    /// application-{profile}.toml
+    ///
+    /// ---
+    ///
     /// 激活的环境配置 (例如: "dev", "prod")，对应加载 application-{profile}.toml
     profile: Option<String>,
+    /// Application name, used for log display and similar purposes
+    ///
+    /// ---
+    ///
     /// 应用名称，用于日志显示等
     name: Option<String>,
+    /// Application-wide timezone: `local` (the machine timezone, the default) or `+HH:MM` / `-HH:MM`
+    ///
+    /// ---
+    ///
     /// 应用通用时区：`local`（本机时区，缺省）或 `+HH:MM` / `-HH:MM`
     timezone: Option<String>,
+    /// Whether to install the global context snapshots (the data source of `app_config` /
+    /// `app_container`); not installed by default
+    ///
+    /// ---
+    ///
     /// 是否安装全局上下文快照（`app_config` / `app_container` 的数据来源），缺省不安装
     enable_global_snapshot: Option<bool>,
 }
 
 impl AppConfig {
+    /// Whether to install the global context snapshots (not installed by default)
+    ///
+    /// The snapshots are an escape hatch outside dependency injection for scenarios without context
+    /// propagation (user-created threads, utility functions that cannot be injected) to access
+    /// read-only data; keeping them disabled when not needed saves the installation and clearing work.
+    ///
+    /// ---
+    ///
     /// 是否安装全局上下文快照（缺省不安装）
     ///
     /// 快照是依赖注入之外的逃生舱，供无上下文传播的场景（用户自建线程、
@@ -77,6 +144,17 @@ impl AppConfig {
         self.enable_global_snapshot.unwrap_or(false)
     }
 
+    /// Resolves the application-wide timezone (shared by log timestamps and scheduled job trigger
+    /// calculations)
+    ///
+    /// `local` (the default) reads the machine timezone: if reading fails it falls back to UTC and
+    /// returns a notice text that the logging system logs once it is ready; an explicit `+HH:MM` /
+    /// `-HH:MM` that fails to parse is an error (fail-fast at startup).
+    /// The offset is resolved once at startup and then frozen; it does not follow daylight saving time
+    /// at runtime.
+    ///
+    /// ---
+    ///
     /// 解析应用通用时区（日志时间戳与定时任务触发计算共用）
     ///
     /// `local`（缺省）读取本机时区：读取失败回退 UTC 并返回提示文本，由日志系统就绪后补记；
@@ -93,52 +171,121 @@ impl AppConfig {
                     )),
                 )),
             },
-            Some(text) => UtcOffset::parse(text, &format_description!("[offset_hour]:[offset_minute]"))
-                .map(|offset| (offset, None))
-                .with_context(|| {
-                    format!("Invalid app.timezone '{text}' (expect \"local\" or \"+HH:MM\")")
-                }),
+            Some(text) => {
+                UtcOffset::parse(text, &format_description!("[offset_hour]:[offset_minute]"))
+                    .map(|offset| (offset, None))
+                    .with_context(|| {
+                        format!("Invalid app.timezone '{text}' (expect \"local\" or \"+HH:MM\")")
+                    })
+            }
         }
     }
 }
 
+/// Logging configuration
+///
+/// Corresponds to the `[logger]` section in TOML
+///
+/// ---
+///
 /// 日志配置
 ///
 /// 对应 TOML 中的 `[logger]` 节
 #[derive(Deserialize, Debug)]
 pub(crate) struct LoggerConfig {
+    /// Log level (TRACE, DEBUG, INFO, WARN, ERROR)
+    ///
+    /// ---
+    ///
     /// 日志级别 (TRACE, DEBUG, INFO, WARN, ERROR)
     level: String,
 
+    /// Whether to enable console output
+    ///
+    /// ---
+    ///
     /// 是否开启控制台输出
     enable_console: bool,
 
+    /// Whether to show the thread ID in log records
+    ///
+    /// ---
+    ///
     /// 是否在日志中显示线程 ID
     with_thread_id: bool,
+    /// Whether to show the thread name in log records
+    ///
+    /// ---
+    ///
     /// 是否在日志中显示线程名称
     with_thread_name: bool,
+    /// Log time format: `simple` (the default) / `rfc3339` / `time_only`
+    ///
+    /// ---
+    ///
     /// 日志时间格式：`simple`（缺省）/ `rfc3339` / `time_only`
     time_format: Option<String>,
 
+    /// Log file directory
+    ///
+    /// ---
+    ///
     /// 日志文件路径
     log_dir: Option<String>,
+    /// Log file name
+    ///
+    /// ---
+    ///
     /// 日志文件名
     file_name: String,
+    /// Maximum number of log files
+    ///
+    /// ---
+    ///
     /// 日志文件最大数量
     max_file_number: usize,
 }
 
+/// Runtime configuration
+///
+/// Corresponds to the `[runtime]` section in TOML
+///
+/// ---
+///
 /// 运行时配置
 ///
 /// 对应 TOML 中的 `[runtime]` 节
 #[derive(Deserialize, Debug)]
 pub(crate) struct RuntimeConfig {
+    /// Number of worker threads. None = default (number of CPU cores), 1 = single-threaded runtime,
+    /// >1 = multi-threaded runtime
+    ///
+    /// ---
+    ///
     /// 工作线程数量。None=默认(CPU核数), 1=单线程运行时, >1=多线程运行时
     worker_thread_num: Option<u8>,
+    /// Worker thread name
+    ///
+    /// ---
+    ///
     /// 工作线程名称
     worker_thread_name: String,
 }
 
+/// Application builder and runtime manager
+///
+/// Owns lifecycle management: configuration -> logging -> runtime -> components -> plugins -> tasks
+/// -> exit cleanup.
+///
+/// Fields are grouped into three partitions:
+/// - **Internal variables**: framework-private, not operable by users.
+/// - **User-operable**: opened up at build time (factories and hooks).
+/// - **Context variables**: [`AppContext`], the collaboration surface for the plugin ready/finalize
+///   phases (components_ready / finalize) and the startup/shutdown hooks (during the assembly phase,
+///   assemble only gets [`crate::Extensions`]).
+///
+/// ---
+///
 /// 应用程序构建器和运行时管理器
 ///
 /// 负责生命周期管理：配置 -> 日志 -> 运行时 -> 组件 -> 插件 -> 任务 -> 退出清理。
@@ -147,40 +294,100 @@ pub(crate) struct RuntimeConfig {
 /// - **内部变量**：框架私有，用户不可操作。
 /// - **用户可操作**：构建期开放（工厂与钩子）。
 /// - **上下文变量**：[`AppContext`]，插件就绪/收尾期（components_ready / finalize）
-///   与启动/关闭钩子的协作面（装配期 assemble 仅经 [`Extensions`]）。
+///   与启动/关闭钩子的协作面（装配期 assemble 仅经 [`crate::Extensions`]）。
 pub struct Application {
     // ==================== 内部变量（框架私有，用户不可操作）====================
+    /// Registered plugin list
+    ///
+    /// ---
+    ///
     /// 注册的插件列表
     plugins: Vec<Box<dyn Plugin>>,
+    /// Cancellation token for asynchronous tasks
+    ///
+    /// ---
+    ///
     /// 异步任务的取消令牌
     cancel_token: Option<CancellationToken>,
+    /// Handle of the app core management task
+    ///
+    /// ---
+    ///
     /// app核心管理任务句柄
     core_task_handle: Option<tokio::task::JoinHandle<()>>,
+    /// Tokio runtime
+    ///
+    /// ---
+    ///
     /// Tokio 运行时
     tokio_runtime: Option<tokio::runtime::Runtime>,
+    /// Log guard (must be held so that asynchronous logs are not lost)
+    ///
+    /// ---
+    ///
     /// 日志守卫 (必须持有以保证异步日志不丢失)
     log_guard: Option<WorkerGuard>,
 
     // ==================== 用户可操作（构建期开放）====================
+    /// Custom Tokio runtime creation factory
+    ///
+    /// ---
+    ///
     /// 自定义的 Tokio 运行时的创建工厂
     tokio_runtime_factory: Option<TokioRuntimeFactory>,
+    /// List of custom log layer creation factories
+    ///
+    /// ---
+    ///
     /// 自定义的日志 layer 创建工厂列表
     log_layers_factory: Vec<LogLayersFactory>,
+    /// Default configuration added by the user (lower priority than configuration files, but higher
+    /// than the hard-coded system defaults)
+    ///
+    /// ---
+    ///
     /// 用户添加的默认配置 (优先级低于配置文件，但高于系统硬编码默认值)
     default_config: Vec<Value>,
+    /// Startup hooks (executed after the plugins' finalize, receiving the application context)
+    ///
+    /// ---
+    ///
     /// 启动钩子（插件 finalize 之后执行，接收应用上下文）
     startup_hooks: Vec<StartupHook>,
+    /// Shutdown hooks (executed before components are destroyed, receiving the application context)
+    ///
+    /// ---
+    ///
     /// 关闭钩子（组件销毁前执行，接收应用上下文）
     shutdown_hooks: Vec<ShutdownHook>,
+    /// Custom main loop hook
+    ///
+    /// ---
+    ///
     /// 自定义主循环钩子
     main_loop_hook: Option<Box<dyn FnOnce(Application) + Send>>,
 
     // ==================== 上下文变量（AppContext：插件与钩子的协作面）====================
+    /// Application context (global configuration, component container, extension storage, task
+    /// factory registrar)
+    ///
+    /// ---
+    ///
     /// 应用上下文（全局配置、组件容器、扩展存储、任务工厂注册器）
     context: AppContext,
 }
 
+impl Default for Application {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Application {
+    /// Creates a new Application instance
+    ///
+    /// ---
+    ///
     /// 创建一个新的 Application 实例
     pub fn new() -> Self {
         Application {
@@ -201,26 +408,47 @@ impl Application {
         }
     }
 
+    /// Returns the application context (the collaboration surface for plugins and hooks: configuration,
+    /// component container, extension storage, task registrar)
+    ///
+    /// ---
+    ///
     /// 获取应用上下文（插件与钩子的协作面：配置、组件容器、扩展存储、任务注册器）
     pub fn context(&self) -> &AppContext {
         &self.context
     }
 
+    /// Returns the mutable application context
+    ///
+    /// ---
+    ///
     /// 获取可变的应用上下文
     pub fn context_mut(&mut self) -> &mut AppContext {
         &mut self.context
     }
 
+    /// Returns an immutable reference to the Tokio runtime
+    ///
+    /// ---
+    ///
     /// 获取不可变的 Tokio 运行时引用
     pub fn get_runtime_as_ref(&self) -> &tokio::runtime::Runtime {
         self.tokio_runtime.as_ref().unwrap()
     }
 
+    /// Returns a mutable reference to the Tokio runtime
+    ///
+    /// ---
+    ///
     /// 获取可变的 Tokio 运行时引用
     pub fn get_runtime_as_mut(&mut self) -> &mut tokio::runtime::Runtime {
         self.tokio_runtime.as_mut().unwrap()
     }
 
+    /// Sets a custom Tokio runtime creation factory
+    ///
+    /// ---
+    ///
     /// 设置自定义的 Tokio 运行时的创建工厂
     pub fn set_tokio_runtime_factory<F>(mut self, factory: F) -> Self
     where
@@ -230,6 +458,10 @@ impl Application {
         self
     }
 
+    /// Adds a custom log layer creation factory
+    ///
+    /// ---
+    ///
     /// 添加自定义的日志 layer 创建工厂
     pub fn add_log_layer_factory<L>(mut self, layer: L) -> Self
     where
@@ -239,18 +471,38 @@ impl Application {
         self
     }
 
+    /// Adds default configuration (lower priority than configuration files, but higher than the
+    /// hard-coded system defaults)
+    ///
+    /// ---
+    ///
     /// 添加默认配置 (优先级低于配置文件，但高于系统硬编码默认值)
     pub fn add_default_config(mut self, config: Value) -> Self {
         self.default_config.push(config);
         self
     }
 
+    /// Registers a plugin
+    ///
+    /// ---
+    ///
     /// 注册插件
     pub fn register_plugin<T: Plugin + 'static>(mut self, plugin: T) -> Self {
         self.plugins.push(Box::new(plugin));
         self
     }
 
+    /// Adds a startup hook (executed after the plugins' finalize and before background tasks are
+    /// consumed)
+    ///
+    /// The hook receives `&mut AppContext`: it can query components, read configuration, and register
+    /// background tasks (task factories have not been consumed yet at this point, so tasks registered
+    /// inside the hook still take effect).
+    /// Futures inside the closure must be 'static; clone the Arcs first when the
+    /// container/configuration must be accessed.
+    ///
+    /// ---
+    ///
     /// 添加启动钩子（插件 finalize 之后、后台任务消费之前执行）
     ///
     /// 钩子接收 `&mut AppContext`：可查询组件、读取配置、注册后台任务
@@ -266,6 +518,15 @@ impl Application {
         self
     }
 
+    /// Adds a shutdown hook (executed before components are destroyed)
+    ///
+    /// The hook receives `&mut AppContext`: it can query components and read configuration for
+    /// pre-cleanup handling.
+    /// Futures inside the closure must be 'static; clone the Arcs first when the
+    /// container/configuration must be accessed.
+    ///
+    /// ---
+    ///
     /// 添加关闭钩子（组件销毁之前执行）
     ///
     /// 钩子接收 `&mut AppContext`：可查询组件、读取配置做清理前处理。
@@ -280,6 +541,16 @@ impl Application {
         self
     }
 
+    /// Sets a custom main loop (for example, to let a GUI framework take over the main thread)
+    ///
+    /// The hook receives `Application` by value; when the main loop ends and the Application is
+    /// destructed (Drop), the shutdown flow runs automatically. If the main loop never returns (for
+    /// example, a GUI framework terminates the process directly through `std::process::exit`, skipping
+    /// all destructors), Drop is not triggered, and `drop(application)` must be called manually before
+    /// the process exits to guarantee that the shutdown flow runs deterministically.
+    ///
+    /// ---
+    ///
     /// 设置自定义主循环 (例如用于 GUI 框架接管主线程)
     ///
     /// 钩子按值接收 `Application`，主循环结束后 Application 析构（Drop）时
@@ -294,6 +565,12 @@ impl Application {
         self
     }
 
+    /// Runs the application
+    ///
+    /// Covers the complete initialization and lifecycle management.
+    ///
+    /// ---
+    ///
     /// 运行应用程序
     ///
     /// 包含完整的初始化和生命周期管理。
@@ -401,6 +678,10 @@ impl Application {
         }
     }
 
+    /// Returns the hard-coded system default configuration
+    ///
+    /// ---
+    ///
     /// 获取系统硬编码的默认配置
     fn get_app_default_config(&self) -> Value {
         let default_config = toml! {
@@ -423,6 +704,15 @@ impl Application {
         Value::Table(default_config)
     }
 
+    /// Returns the merged default configuration
+    ///
+    /// Priority (low -> high):
+    /// 1. Hard-coded configuration
+    /// 2. Plugin default configuration
+    /// 3. Default configuration added manually by the user
+    ///
+    /// ---
+    ///
     /// 获取合并后的默认配置
     ///
     /// 优先级 (低 -> 高):
@@ -444,6 +734,13 @@ impl Application {
         final_config
     }
 
+    /// Initializes the logging system
+    ///
+    /// Build order: base filter -> time format and timezone -> built-in console/file layers -> user
+    /// custom layers.
+    ///
+    /// ---
+    ///
     /// 初始化日志系统
     ///
     /// 构建顺序：基础 Filter → 时间格式与时区 → 内置控制台/文件层 → 用户自定义层。
@@ -563,6 +860,10 @@ impl Application {
         Ok(())
     }
 
+    /// Initializes the Tokio runtime
+    ///
+    /// ---
+    ///
     /// 初始化 Tokio 运行时
     fn init_runtime(&mut self) -> anyhow::Result<()> {
         if let Some(runtime_factory) = self.tokio_runtime_factory.take() {
@@ -571,7 +872,8 @@ impl Application {
             info!("Tokio runtime initialized");
         } else {
             // 否则根据配置创建运行时
-            let runtime_config: RuntimeConfig = get_config_to_struct(self.context.config(), "runtime")?;
+            let runtime_config: RuntimeConfig =
+                get_config_to_struct(self.context.config(), "runtime")?;
             let thread_name = runtime_config.worker_thread_name;
 
             let rt = match runtime_config.worker_thread_num {
@@ -611,6 +913,10 @@ impl Application {
         Ok(())
     }
 
+    /// Topological sort of plugins
+    ///
+    /// ---
+    ///
     /// 插件拓扑排序
     fn sort_plugins_by_dependency(&mut self) -> anyhow::Result<()> {
         let mut plugin_map: HashMap<&'static str, Box<dyn Plugin>> = HashMap::new();
@@ -689,6 +995,17 @@ impl Application {
         Ok(())
     }
 
+    /// Startup method (bootstrap phase), executed in order:
+    /// 1. Plugin topological sort (dependencies before dependents)
+    /// 2. Plugin assemble: assemble extension registries before components are loaded
+    /// 3. Component loading: register -> build the graph and topologically sort, then create in order
+    ///    -> uniform initialization
+    /// 4. Plugin components_ready: obtain components and inject collaboration structures
+    /// 5. Plugin finalize: consume registries, build and start services
+    /// 6. Startup hooks (receiving the application context)
+    ///
+    /// ---
+    ///
     /// 启动方法（引导阶段），按序执行：
     /// 1. 插件拓扑排序（依赖先于依赖者）
     /// 2. 插件 assemble：组件加载前装配扩展注册表
@@ -738,9 +1055,7 @@ impl Application {
 
             // 4. 组件加载 (Inventory 模式)：容器加载组件并完成全部生命周期阶段
             if has_inventory_components {
-                let config = app
-                    .context
-                    .config();
+                let config = app.context.config();
                 if let Err(e) = app
                     .context
                     .container()
@@ -815,6 +1130,13 @@ impl Application {
         }
     }
 
+    /// Shutdown flow; errors during the shutdown flow are only printed and never exit the program, so
+    /// that every shutdown function gets a chance to run
+    /// Called only as a Drop fallback; it does not run when the process terminates while bypassing
+    /// destructors (see the Drop implementation).
+    ///
+    /// ---
+    ///
     /// 关闭流程, 关闭流程中出现错误只打印错误不退出程序, 让每个关闭函数都能执行
     /// 仅由 Drop 兑底调用；进程绕过析构直接终止时不会执行（见 Drop 实现）。
     fn shutdown(&mut self) {
@@ -826,13 +1148,13 @@ impl Application {
                 }
 
                 // 等待app核心管理任务完成
-                if let Some(core_task_handle) = self.core_task_handle.take() {
-                    if let Err(e) = core_task_handle.await {
-                        error!(
-                            "An error occurred in the core management tasks of the app: {:?}",
-                            e
-                        );
-                    }
+                if let Some(core_task_handle) = self.core_task_handle.take()
+                    && let Err(e) = core_task_handle.await
+                {
+                    error!(
+                        "An error occurred in the core management tasks of the app: {:?}",
+                        e
+                    );
                 }
 
                 // 执行用户关闭钩子（接收应用上下文；此时组件尚未销毁）
@@ -859,10 +1181,10 @@ impl Application {
                 }
 
                 //如果组件仓库不为空，则销毁所有组件，这里判断组件仓库而不是收集的组件构造器是因为可能有运行时加进来的组件
-                if !self.context.container().is_empty() {
-                    if let Err(e) = self.context.container().shutdown().await {
-                        error!("Failed to destroy components: {:?}", e);
-                    }
+                if !self.context.container().is_empty()
+                    && let Err(e) = self.context.container().shutdown().await
+                {
+                    error!("Failed to destroy components: {:?}", e);
                 }
 
                 // 组件销毁完成：清空全局配置快照（关闭流程最后一步；未安装时为空操作，
@@ -876,6 +1198,23 @@ impl Application {
 }
 
 impl Drop for Application {
+    /// Automatically runs the shutdown flow when the application is destroyed (fallback)
+    ///
+    /// - Runtime fields (`tokio_runtime`, `log_guard`, `context`, etc.) are automatically destroyed by
+    ///   the compiler in reverse declaration order after `Drop::drop` finishes, so there is no need
+    ///   (nor should there be) to manually drop fields.
+    /// - `block_on` here runs the complete asynchronous shutdown flow (cancel tasks -> shutdown hooks
+    ///   -> plugin shutdown -> component destruction).
+    /// - Constraint: `Application` must not be dropped inside a Tokio runtime context (otherwise
+    ///   `block_on` panics); both the GUI main thread and the CLI main thread scenarios satisfy this.
+    /// - The shutdown flow is only a fallback that runs at destruction time: if the host process
+    ///   terminates while bypassing destructors (for example, a GUI framework ends the process through
+    ///   `std::process::exit` on exit), call `drop(application)` manually before terminating to
+    ///   trigger this implementation and guarantee that the shutdown flow runs exactly once,
+    ///   deterministically.
+    ///
+    /// ---
+    ///
     /// 应用程序销毁时自动执行关闭流程（兑底）
     ///
     /// - 运行期字段（`tokio_runtime`、`log_guard`、`context` 等）在 `Drop::drop`
@@ -891,6 +1230,10 @@ impl Drop for Application {
     }
 }
 
+/// Listens for exit signals
+///
+/// ---
+///
 /// 监听退出信号
 async fn shutdown_signal() {
     let ctrl_c = async {
@@ -916,6 +1259,11 @@ async fn shutdown_signal() {
     }
 }
 
+/// App core management task: submits the registered background tasks to the runtime and, after
+/// receiving a shutdown signal, waits for all asynchronous tasks to finish cancelling
+///
+/// ---
+///
 /// app核心管理任务，该任务提交注册的后台任务到运行时中，并在收到关闭信号后等待所有异步任务取消完毕
 async fn app_core_task_spawn<F>(
     cancel_token: CancellationToken,

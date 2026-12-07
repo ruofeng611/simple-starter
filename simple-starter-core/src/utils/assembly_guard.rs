@@ -1,3 +1,30 @@
+//! Poll-segment guard for the assembly task (the read gate of the tri-state FreezeCell)
+//!
+//! A `Future` wrapper precisely marks "the time slice during which the assembly task is
+//! being polled":
+//!
+//! - on entering poll: the assembly task id is written into a thread-local slot (saved
+//!   stack-style, keeping the previous value);
+//! - on leaving poll (suspend/complete): the previous value is restored.
+//!
+//! The BUILDING branch of `FreezeCell::get` uses this to decide whether the current
+//! execution flow belongs to the assembly task:
+//! - the assembly task's own poll segment (including synchronous code inside the await
+//!   chain) → slot has a value → allowed;
+//! - other tasks' poll segments (tasks scheduled on the same thread, other threads) →
+//!   slot has no value → rejected.
+//!
+//! Benefit: the interval in which the TLS holds a value is exactly the time slice in
+//! which the assembly task has execution rights — the dynamic execution switch opens and
+//! closes automatically with task scheduling: while the assembly task is suspended every
+//! reader is rejected, and spawned tasks (even when scheduled on the same thread as the
+//! assembly task) read an empty slot within their own poll segments.
+//! This also physically rules out borrow-overlap UB: while the assembly task holds a
+//! `&mut` across an await (the slot is already restored when it suspends), every
+//! reader's `get` is rejected → no `&T` overlapping the `&mut` can exist.
+//!
+//! ---
+//!
 //! 装配任务 poll 段守卫（三态 FreezeCell 的读闸门）
 //!
 //! 以 Future 包装器精确标记「装配任务正在 poll 的时间片」：
@@ -21,22 +48,45 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
+/// Assembly task id generator (starts at 1; 0 is reserved for "no assembly task")
+///
+/// ---
+///
 /// 装配任务 id 生成器（1 起始，0 保留为「无装配任务」）
 static NEXT_ASSEMBLY_ID: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {
+    /// Id of the assembly task currently being polled on this thread (0 = no assembly task running)
+    ///
+    /// ---
+    ///
     /// 当前线程正在 poll 的装配任务 id（0 = 无装配任务在执行）
     static ACTIVE_ASSEMBLY: Cell<u64> = const { Cell::new(0) };
 }
 
+/// Assembly task wrapper: marks the assembly id inside the poll segment and restores it
+/// on suspend/complete
+///
+/// ---
+///
 /// 装配任务包装器：poll 段内标记装配 id，挂起/完成时恢复
 pub(crate) struct AssemblyTask<F> {
+    /// Unique id of this assembly (assigned by the generator; under the single-instance
+    /// contract it is only used as a presence marker)
+    ///
+    /// ---
+    ///
     /// 本次装配的唯一 id（生成器分配，单实例契约下仅用于占位判断）
     id: u64,
     future: F,
 }
 
 impl<F: Future> AssemblyTask<F> {
+    /// Wraps the top-level future of the assembly phase (the `block_on` future of
+    /// `Application::start`)
+    ///
+    /// ---
+    ///
     /// 包装装配期顶层 future（`Application::start` 的 block_on future）
     pub(crate) fn new(future: F) -> Self {
         AssemblyTask {
@@ -63,6 +113,15 @@ impl<F: Future> Future for AssemblyTask<F> {
     }
 }
 
+/// Returns whether the current execution flow is inside the assembly task's poll segment
+///
+/// The BUILDING branch of `FreezeCell::get` decides through this: the assembly task
+/// itself may read data that is not finalized yet, while every other execution flow
+/// (external threads / other tasks scheduled on the same thread) fails safely with
+/// `None`.
+///
+/// ---
+///
 /// 当前执行流是否处于装配任务的 poll 段
 ///
 /// `FreezeCell::get` 的 BUILDING 分支经此判断：装配任务自身可读未定型数据，

@@ -2,6 +2,12 @@ use proc_macro::TokenStream;
 use quote::quote;
 use syn::{Expr, ItemFn, LitStr, parse::Parser, parse_macro_input};
 
+/// Parses the route macro arguments.
+///
+/// Return type: `syn::Result<(path String, optional state Expr)>`
+///
+/// ---
+///
 /// 解析路由宏参数
 ///
 /// 返回类型：`syn::Result<(路径String, 可选的状态Expr)>`
@@ -53,6 +59,20 @@ fn parse_route_args(args: TokenStream) -> syn::Result<(String, Option<Expr>)> {
     Ok((path, state))
 }
 
+/// Shared implementation logic of the route macros.
+///
+/// # Arguments
+/// - `method`: the HTTP method name ("get", "post", etc.).
+/// - `args`: the macro argument `TokenStream`.
+/// - `input`: the `TokenStream` of the decorated function.
+///
+/// # Logic
+/// 1. Parse the arguments and determine the path and the State.
+/// 2. Select the matching axum routing function according to `method`.
+/// 3. Generate a block that contains the original handler and the `RouteFactory` registration code.
+///
+/// ---
+///
 /// 路由宏的通用实现逻辑
 ///
 /// # 参数

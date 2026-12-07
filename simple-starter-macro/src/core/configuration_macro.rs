@@ -1,7 +1,19 @@
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{parse_macro_input, DeriveInput, LitStr, parse::Parser};
+use syn::{DeriveInput, LitStr, parse::Parser, parse_macro_input};
 
+/// Implements the `#[configuration]` macro.
+///
+/// # Purpose
+/// Marks a struct as a configuration component that automatically reads the data at the
+/// corresponding path from the global configuration file (TOML) and deserializes it.
+///
+/// # Arguments
+/// - Single-argument shorthand: `#[configuration("server.http")]` -> prefix="server.http", name=struct name
+/// - Full form: `#[configuration(prefix = "server.http", name = "http_config")]`
+///
+/// ---
+///
 /// 实现 `#[configuration]` 宏
 ///
 /// # 用途
@@ -74,6 +86,11 @@ pub(crate) fn configuration_macro(args: TokenStream, input: TokenStream) -> Toke
     output.into()
 }
 
+/// Parses the configuration macro arguments.
+/// Returns (Prefix, Option<Name>, Option<Condition>).
+///
+/// ---
+///
 /// 解析配置宏参数
 /// 返回 (Prefix, Option<Name>, Option<Condition>)
 fn parse_configuration_args(
@@ -111,7 +128,9 @@ fn parse_configuration_args(
             condition = Some(expr);
             Ok(())
         } else {
-            Err(meta.error("unsupported configuration property. supported: 'prefix', 'name', 'condition'"))
+            Err(meta.error(
+                "unsupported configuration property. supported: 'prefix', 'name', 'condition'",
+            ))
         }
     });
 

@@ -4,6 +4,21 @@ use proc_macro::TokenStream;
 use quote::quote;
 use syn::{Attribute, FnArg, ImplItem, ItemImpl, ReturnType, parse_macro_input};
 
+/// Implements the core logic of the `#[scheduled]` macro.
+///
+/// Applied to an `impl` block of a component type: scans the methods marked with
+/// `#[cron_job(...)]`, generates scheduled job registration code for them, and strips the
+/// marker from the methods.
+///
+/// # Steps:
+/// 1. Parse the impl block and take the component type
+/// 2. Take and strip the `#[cron_job(...)]` marker from each method
+/// 3. Verify the method signature (`async`, only `&self`, returns `()`)
+/// 4. Generate the builder closure (which resolves and captures the component instance at build
+///    time) and register the `CronJob`
+///
+/// ---
+///
 /// 实现 `#[scheduled]` 宏的核心逻辑。
 ///
 /// 作用于组件类型的 `impl` 块：扫描带 `#[cron_job(...)]` 标记的方法，
@@ -79,6 +94,12 @@ pub(crate) fn scheduled_macro(args: TokenStream, item: TokenStream) -> TokenStre
     .into()
 }
 
+/// Takes out and removes the `#[cron_job]` marker on a method.
+///
+/// The marker is stripped by the outer macro, so it is never expanded by `#[cron_job]` itself.
+///
+/// ---
+///
 /// 取出并移除方法上的 `#[cron_job]` 标记
 ///
 /// 标记被外层宏剥离，因此不会再由 `#[cron_job]` 自身展开。
@@ -104,11 +125,15 @@ fn take_cron_marker(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Attribute>
     Ok(marker)
 }
 
+/// Verifies the signature of a method to be registered: `async`, receives only `&self`, returns `()`.
+///
+/// ---
+///
 /// 校验待注册方法的签名：`async`、仅接收 `&self`、返回 `()`
 fn validate_method(method: &syn::ImplItemFn) -> syn::Result<()> {
     if method.sig.asyncness.is_none() {
         return Err(syn::Error::new_spanned(
-            &method.sig.fn_token,
+            method.sig.fn_token,
             "`#[cron_job]` method must be `async`",
         ));
     }

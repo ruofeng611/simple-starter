@@ -1,5 +1,18 @@
+//! Whitelist definitions and matching logic.
+//!
+//! ---
+//!
 //! 白名单定义与匹配逻辑。
 
+/// Whitelist entry.
+///
+/// Format rules:
+/// - A `path` such as `/login` means an exact match
+/// - A `path` such as `/login/*` means a prefix match
+/// - When `method` is `Some("GET")` only that HTTP method matches; when it is `None` all methods match
+///
+/// ---
+///
 /// 白名单条目。
 ///
 /// 格式规则：
@@ -13,6 +26,10 @@ pub struct WhitelistEntry {
 }
 
 impl WhitelistEntry {
+    /// Creates a new whitelist entry.
+    ///
+    /// ---
+    ///
     /// 创建一个新的白名单条目。
     pub fn new(method: Option<&str>, path_pattern: impl Into<String>) -> Self {
         Self {
@@ -21,13 +38,17 @@ impl WhitelistEntry {
         }
     }
 
+    /// Returns whether the request matches this whitelist rule.
+    ///
+    /// ---
+    ///
     /// 判断请求是否命中当前白名单规则。
     pub fn matches(&self, method: &str, path: &str) -> bool {
         // 方法匹配
-        if let Some(ref m) = self.method {
-            if m != method.to_uppercase().as_str() {
-                return false;
-            }
+        if let Some(ref m) = self.method
+            && m != method.to_uppercase().as_str()
+        {
+            return false;
         }
 
         // 路径匹配
@@ -40,6 +61,10 @@ impl WhitelistEntry {
     }
 }
 
+/// Whitelist.
+///
+/// ---
+///
 /// 白名单集合。
 #[derive(Debug, Clone, Default)]
 pub struct Whitelist {

@@ -1,3 +1,16 @@
+//! # Component assembly flow (loading and destruction)
+//!
+//! Implementation of the `ComponentContainer` lifecycle methods: registration -> condition filtering
+//! -> graph building -> topological sort -> creation with immediate initialization ->
+//! container-ready batch (after_all_ready), plus the before-destruction batch (before_destroy) and
+//! reverse-order destruction.
+//!
+//! Kept separate from the container query API (see [`super`]): assembly is a one-off startup-time
+//! process, while queries are the high-frequency runtime API. Startup-local data such as the load
+//! plan is released as soon as loading completes.
+//!
+//! ---
+//!
 //! # 组件装配流程（加载与销毁）
 //!
 //! `ComponentContainer` 生命周期方法的实现：注册 → 条件过滤 → 建图 → 拓扑排序
@@ -7,11 +20,11 @@
 //! 与容器查询 API（见 [`super`]）分离：装配是启动期一次性过程，
 //! 查询是运行期高频 API。加载计划等启动期局部数据在加载完成后即释放。
 
+use super::lifecycle::{LifecycleRegistration, build_lifecycle_index};
 use super::{
     ComponentContainer, ComponentKey, ComponentLifecycle, ComponentProcessor,
     ComponentProcessorFactory, PrimaryRegistration, TraitImplRegistration,
 };
-use super::lifecycle::{build_lifecycle_index, LifecycleRegistration};
 use crate::model::condition::{ComponentCondition, ConditionContext};
 use crate::model::context::global_context::{clear_container_snapshot, install_container_snapshot};
 use crate::utils::inner_util::{
@@ -28,6 +41,29 @@ use toml::Value;
 // =============================================================================
 
 impl ComponentContainer {
+    /// Loads and initializes all components
+    ///
+    /// Consists of four steps:
+    /// 1. Registration phase: scan the inventory factories, verify name uniqueness, filter by
+    ///    conditions, and build the indexes needed by the creation phase.
+    /// 2. Creation and initialization phase: build the graph by expanding the three kinds of
+    ///    dependencies (name/trait/type) → Kahn topological sort → create in order, and **initialize
+    ///    each component immediately** after its creation completes (init semantics: executed right
+    ///    after injection completes, corresponding to Spring `@PostConstruct`; the topological order
+    ///    guarantees dependency components finish initialization first).
+    /// 3. Container-ready phase: execute `ComponentLifecycle::after_all_ready` as a batch in creation
+    ///    order (the finalization of both framework built-in components and user components happens
+    ///    in this batch, such as collecting listeners for the default event publisher).
+    ///
+    /// Uses an arc-self receiver: create callbacks need an `Arc<ComponentContainer>` for constructor
+    /// injection, so the container's own Arc clone is passed down directly here.
+    /// `config` is the merged global configuration (borrowed as `&Arc`, consistent with the container
+    /// receiver form): it is cloned internally on demand (dispatched to component create).
+    /// `enable_global_snapshot` controls whether the global container snapshot is installed (the data
+    /// source of `app_container`).
+    ///
+    /// ---
+    ///
     /// 加载并初始化所有组件
     ///
     /// 包含四个步骤：
@@ -64,6 +100,11 @@ impl ComponentContainer {
         Ok(())
     }
 
+    /// Freezes all storage into immutable snapshots (the boundary between the assembly phase and the
+    /// runtime)
+    ///
+    /// ---
+    ///
     /// 冻结全部存储为不可变快照（装配期 → 运行期的分界点）
     fn freeze_all(&self) {
         self.repository.freeze();
@@ -74,6 +115,18 @@ impl ComponentContainer {
         self.order.freeze();
     }
 
+    /// Shuts down and destroys all components
+    ///
+    /// The destruction order is the reverse of the creation order (components created later are
+    /// destroyed first, keeping the dependency direction safe).
+    /// Before the destruction loop, the container-level `before_destroy` batch is executed first (the
+    /// global caches are not yet cleared and all beans are alive, so they can resolve each other).
+    /// Uses an arc-self receiver: the before_destroy callbacks need `&Arc<ComponentContainer>` (the
+    /// container models shared access as an Arc, so the callback signature matches what
+    /// `AppContext::container()` returns).
+    ///
+    /// ---
+    ///
     /// 关闭并销毁所有组件
     ///
     /// 销毁顺序为创建顺序的逆序（后创建者先销毁，保证依赖方向安全）。
@@ -127,31 +180,88 @@ impl ComponentContainer {
 // 注册阶段
 // =============================================================================
 
+/// Component load plan (the product of the registration phase, used only locally during startup and
+/// released once loading completes)
+///
+/// ---
+///
 /// 组件加载计划（注册阶段产物，仅启动期局部使用，加载完成即释放）
 struct LoadPlan {
+    /// Component name -> creation plan entry
+    ///
+    /// ---
+    ///
     /// 组件名 → 创建计划条目
     entries: HashMap<String, PlanEntry>,
+    /// Trait implementation index: trait_type_id -> all implementing concrete types (used to expand
+    /// trait dependencies)
+    ///
+    /// ---
+    ///
     /// trait 实现索引：trait_type_id → 所有实现的具体类型（trait 依赖展开用）
     trait_impl_index: HashMap<TypeId, Vec<TypeId>>,
+    /// Concrete type -> instance name list index (used to expand trait dependencies, avoiding
+    /// repository scans during graph building)
+    ///
+    /// ---
+    ///
     /// 具体类型 → 实例名列表 索引（trait 依赖展开使用，避免建图期间扫描仓库）
     type_instance_index: HashMap<TypeId, Vec<String>>,
+    /// Implementing type -> matching trait implementation registration list (one-to-many, used by
+    /// populate to fill the cache)
+    ///
+    /// ---
+    ///
     /// 实现类型 → 匹配的 trait 实现注册列表（一对多，populate 填充缓存用）
     impl_registration_index: HashMap<TypeId, Vec<&'static TraitImplRegistration>>,
 }
 
+/// Creation plan of a single component (dependency declarations come from compile-time factory
+/// metadata)
+///
+/// ---
+///
 /// 单个组件的创建计划（依赖声明来自编译期工厂元数据）
 struct PlanEntry {
+    /// Concrete type dependencies (list of component names)
+    ///
+    /// ---
+    ///
     /// 具体类型依赖（组件名列表）
     dependencies: Vec<&'static str>,
+    /// List of TypeIds of trait dependencies (expanded into all implementing components when building
+    /// the graph)
+    ///
+    /// ---
+    ///
     /// trait 依赖的 TypeId 列表（建图时展开为全部实现组件）
     trait_dependencies: Vec<TypeId>,
+    /// List of TypeIds of concrete type dependencies (expanded into all instances of that type when
+    /// building the graph; used for unnamed `Arc<T>` injection, since a component may define a custom
+    /// name)
+    ///
+    /// ---
+    ///
     /// 具体类型依赖的 TypeId 列表（建图时展开为该类型全部实例；
     /// 无名称注入 `Arc<T>` 时使用，组件可能自定义名称）
     type_dependencies: Vec<TypeId>,
+    /// Condition declaration: None means unconditional registration; Some is a condition already
+    /// evaluated during registration
+    ///
+    /// ---
+    ///
     /// 条件声明：None 无条件注册；Some 为注册期已求值的条件
     condition: Option<ComponentCondition>,
 }
 
+/// Component registration phase
+///
+/// Iterates over the factories collected by inventory, verifies name uniqueness, stores them in the
+/// container repository, builds the indexes required by the creation phase, and returns the load
+/// plan.
+///
+/// ---
+///
 /// 注册组件阶段
 ///
 /// 遍历 inventory 收集的工厂，校验名称唯一性，存入容器仓库，
@@ -224,6 +334,23 @@ fn register_components(
     })
 }
 
+/// Condition filtering during registration
+///
+/// Two-phase semantics: after all inventory factories have been registered, conditions are evaluated
+/// uniformly, and components that do not qualify are removed from the repository and the creation
+/// plan so that they take no part in later creation. Conditions depend only on "registration
+/// information + global configuration", so the evaluation result is independent of the component
+/// creation order (aligned with the semantics of Spring's bean definition phase condition evaluation).
+///
+/// Single-round evaluation + full-registration snapshot: the snapshot taken when evaluation starts
+/// stays unchanged throughout the evaluation, so chained mutually exclusive conditions (A requires B
+/// to be absent, B requires A to be absent) both register; there is no fixed-point iteration, and
+/// predictable semantics take priority.
+///
+/// Only inventory components carry condition declarations.
+///
+/// ---
+///
 /// 注册期条件过滤
 ///
 /// 两阶段语义：inventory 工厂全量登记后统一评估，不满足者从仓库与创建
@@ -272,6 +399,15 @@ fn filter_components_by_condition(
     Ok(())
 }
 
+/// Builds the primary instance index
+///
+/// Executed after condition filtering: iterates over the inventory `PrimaryRegistration` entries and
+/// verifies declaration existence and uniqueness (aligned with full validation at startup):
+/// - the primary name must refer to a registered component; if removed by a condition → fail-fast
+/// - only one primary is allowed per concrete type
+///
+/// ---
+///
 /// 构建 primary（首要实例）索引
 ///
 /// 在条件过滤后执行：遍历 inventory `PrimaryRegistration`，
@@ -321,18 +457,49 @@ fn build_primary_index(container: &ComponentContainer) -> anyhow::Result<()> {
 // 创建阶段（建图 → 拓扑排序 → 按序创建）
 // =============================================================================
 
+/// Dependency graph of the creation phase (startup-local data, released once loading completes)
+///
+/// Edge direction: dependency -> components that depend on it. During the Kahn sort dependencies are
+/// dequeued first; once dequeued, the in-degree of all their dependents is decremented, and
+/// dependents whose in-degree reaches 0 are enqueued, which naturally guarantees a creation order
+/// where "dependencies precede dependents".
+///
+/// ---
+///
 /// 创建阶段依赖图（启动期局部数据，加载完成即释放）
 ///
 /// 边方向：依赖项 → 依赖它的组件。Kahn 排序时依赖项先出队，
 /// 出队后将其所有依赖者的入度减一，减到 0 的依赖者入队，
 /// 天然保证"依赖先于依赖者"的创建顺序。
 struct CreationGraph {
+    /// Dependency component name -> list of components that depend on it (decrements propagated
+    /// after Kahn dequeue)
+    ///
+    /// ---
+    ///
     /// 依赖项组件名 → 依赖它的组件列表（Kahn 出队后传播减度）
     dependents: HashMap<String, Vec<String>>,
+    /// Component name -> number of unmet dependencies (Kahn in-degree; the component can be created
+    /// once it reaches 0)
+    ///
+    /// ---
+    ///
     /// 组件名 → 未满足的依赖数量（Kahn 入度，减到 0 即可创建）
     in_degree: HashMap<String, usize>,
 }
 
+/// Phase one: build the graph + topological sort + create components in order (initialized
+/// immediately after creation)
+///
+/// Cycles are detected once before any component is created (a cycle exists when the sort result is
+/// smaller than the total number of components), so a creation failure leaves no partially created
+/// component state behind.
+/// Each component is **initialized immediately** after its creation completes (init semantics:
+/// executed right after injection completes, corresponding to Spring `@PostConstruct`; the
+/// topological order guarantees dependency components finish initialization first).
+///
+/// ---
+///
 /// 阶段一：建图 + 拓扑排序 + 按序创建组件（创建后立即初始化）
 ///
 /// 环在创建任何组件之前一次性检出（排序结果数小于组件总数即有环），
@@ -359,6 +526,21 @@ async fn run_creation(
     Ok(())
 }
 
+/// Builds the graph: expands each component's three kinds of dependency declarations into concrete
+/// component names and builds the dependency edges
+///
+/// Dependency declarations come from the registration-phase snapshot; there are no dynamic
+/// dependencies at creation time:
+/// - name dependency: the edge is built directly (fail-fast if the dependency is not registered)
+/// - trait dependency: expanded into all instances of all implementing components (fail-fast if there
+///   is no implementation or no instance)
+/// - type dependency: expanded into all instances of that type (fail-fast if there is no instance)
+///
+/// The three kinds of dependencies are deduplicated and merged when building edges; otherwise both
+/// the in-degree and duplicate edges would be distorted.
+///
+/// ---
+///
 /// 建图：把每个组件的三类依赖声明展开为具体组件名，构建依赖边
 ///
 /// 依赖声明来自注册期快照，创建期无动态依赖：
@@ -459,6 +641,15 @@ fn build_creation_graph(plan: &LoadPlan) -> anyhow::Result<CreationGraph> {
     })
 }
 
+/// Kahn topological sort: components with in-degree 0 are created first, and decrements are
+/// propagated after dequeue
+///
+/// Returns the creation order (dependencies before dependents). When a cycle exists the sort result
+/// is smaller than the total number of components; `find_cycle_path` is called to produce a readable
+/// cycle path and then fail-fast.
+///
+/// ---
+///
 /// Kahn 拓扑排序：入度为 0 者先创建，出队后传播减度
 ///
 /// 返回创建顺序（依赖先于依赖者）。存在环时排序结果数小于组件总数，
@@ -503,6 +694,20 @@ fn topo_sort_creation(graph: &CreationGraph) -> anyhow::Result<Vec<String>> {
     Ok(order)
 }
 
+/// Creates a single component
+///
+/// create is executed using the temporarily-remove pattern: the processor's ownership is taken out
+/// first (releasing the borrow of the repository's freeze cell), so that during the await the create
+/// callback can read the container for constructor injection (the poll-segment guard lets the
+/// assembly task itself through; the write-side borrow is held by the temporarily-remove pattern and
+/// does not cross the await, so reads and writes never overlap), and the processor is inserted back
+/// afterwards.
+/// Once creation completes, the component's trait object cache is populated immediately (so
+/// dependents can fetch it by trait during their create phase) and the creation order is recorded
+/// (used in reverse order on destruction).
+///
+/// ---
+///
 /// 创建单个组件
 ///
 /// 采用 temporarily remove 模式执行 create：先取出处理器所有权（释放对仓库
@@ -557,6 +762,18 @@ async fn create_one(
 // 初始化与容器级生命周期批次
 // =============================================================================
 
+/// Initializes a single component
+///
+/// Called immediately after [`create_one`] (init semantics: executed right after injection completes,
+/// corresponding to Spring `@PostConstruct`). init is executed using the temporarily-remove pattern:
+/// the processor's ownership is taken out first (releasing the borrow of the repository's freeze
+/// cell), so that during the await the init callback can read the container (the poll-segment guard
+/// lets the assembly task itself through; the write-side borrow is held by the temporarily-remove
+/// pattern and does not cross the await, so reads and writes never overlap), and the processor is
+/// inserted back afterwards.
+///
+/// ---
+///
 /// 初始化单个组件
 ///
 /// 在 [`create_one`] 之后立即调用（init 语义：注入完成后即执行，对应 Spring
@@ -587,6 +804,19 @@ async fn init_one(container: &ComponentContainer, name: &str) -> anyhow::Result<
     Ok(())
 }
 
+/// Resolves the container-level lifecycle implementation registered for the component type by
+/// component key
+///
+/// Three steps: fetch the processor from the repository -> look up the lifecycle index by the
+/// processor's concrete type -> the accessor restores the type-erased instance to
+/// `Arc<dyn ComponentLifecycle>`. Returns `None` when the component does not exist or that type has
+/// no registered lifecycle implementation (both are treated as "no callback").
+/// This is a synchronous function: the repository read guard is narrowed to the function scope and
+/// does not cross an await (callbacks may query the container again), so temporarily-remove is not
+/// needed.
+///
+/// ---
+///
 /// 按组件 key 还原该组件类型注册的容器级生命周期实现
 ///
 /// 三步：仓库取处理器 → 按处理器具体类型查生命周期索引 → accessor 将
@@ -605,6 +835,18 @@ fn resolve_lifecycle(
     regs.iter().find_map(|reg| (reg.accessor)(arc_any.clone()))
 }
 
+/// Phase three: the container-level after_all_ready batch (after all components have been created
+/// and initialized)
+///
+/// Traverses in creation order; components that hit a [`LifecycleRegistration`] execute
+/// `ComponentLifecycle::after_all_ready` (corresponding to Spring `SmartInitializingSingleton`).
+/// The callback takes a shared reference (`&self`), and the repository read guard is narrowed to the
+/// closure scope and does not cross an await (callbacks may query the container again), so
+/// temporarily-remove is not needed.
+/// A startup-phase callback failure is fail-fast.
+///
+/// ---
+///
 /// 阶段三：容器级 after_all_ready 批次（全部组件创建与初始化完成后）
 ///
 /// 按创建顺序正序遍历，命中 [`LifecycleRegistration`]
@@ -633,6 +875,17 @@ async fn run_after_all_ready(container: &Arc<ComponentContainer>) -> anyhow::Res
     Ok(())
 }
 
+/// Container-level before_destroy batch (executed before the destruction loop and before the global
+/// caches are cleared)
+///
+/// Executed as a batch in reverse creation order (the same order as destroy): at this point all beans
+/// are alive and the global caches are complete, so callbacks can resolve any dependency (including
+/// dependents — since destroy runs in reverse order, a component's own destroy callback runs after
+/// its dependents have already been destroyed, a restriction this batch does not have).
+/// A shutdown-phase callback failure is only logged and does not interrupt the destruction flow.
+///
+/// ---
+///
 /// 容器级 before_destroy 批次（销毁循环前、全局缓存清空前执行）
 ///
 /// 按创建顺序逆序批次执行（与 destroy 顺序一致）：此时全部 bean 存活、
@@ -646,10 +899,14 @@ async fn run_before_destroy(container: &Arc<ComponentContainer>, sorted_keys: &[
     }
 
     for key in sorted_keys.iter().rev() {
-        if let Some(lifecycle) = resolve_lifecycle(container, &lifecycle_index, key) {
-            if let Err(e) = lifecycle.before_destroy(container).await {
-                tracing::error!("Error running before_destroy for component '{}': {:?}", key, e);
-            }
+        if let Some(lifecycle) = resolve_lifecycle(container, &lifecycle_index, key)
+            && let Err(e) = lifecycle.before_destroy(container).await
+        {
+            tracing::error!(
+                "Error running before_destroy for component '{}': {:?}",
+                key,
+                e
+            );
         }
     }
 }
@@ -658,6 +915,24 @@ async fn run_before_destroy(container: &Arc<ComponentContainer>, sorted_keys: &[
 // trait object 缓存填充与事件发布器收集
 // =============================================================================
 
+/// Populates the trait object cache and instance name indexes for the given component
+///
+/// Uses the implementation type registration index (`impl_registration_index`, a startup-built local
+/// snapshot) to look up the matching registrations directly by the component's concrete type
+/// (one-to-many: one component type may register several trait implementations), converts
+/// `Arc<ConcreteType>` into `Arc<dyn Injectable>` through the accessor, and stores it in the
+/// container's `trait_obj_cache` keyed by **(trait_type_id, component instance name)**.
+///
+/// Synchronously populates two runtime instance name indexes:
+/// - `type_instance_names`: the type dimension (mandatory after each component is created)
+/// - `trait_instance_names`: the trait dimension (populated when an accessor matches)
+///
+/// The component instance name is used as the cache key (rather than the TraitImplRegistration name),
+/// ensuring that multiple instances of the same concrete type (such as same-type components with
+/// different names created through a provider) each have their own cache entry.
+///
+/// ---
+///
 /// 为指定组件填充 trait object 缓存与实例名索引
 ///
 /// 通过实现类型注册索引（`impl_registration_index`，启动期构建的局部快照）

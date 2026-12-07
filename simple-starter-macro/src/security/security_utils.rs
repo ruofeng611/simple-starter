@@ -19,15 +19,18 @@ impl SecurityResourceArgs {
                 if let Ok(value) = meta.value()?.parse::<LitStr>() {
                     resource_id = Some(value.value());
                 }
-            } else if meta.path.is_ident("resource_name") {
-                if let Ok(value) = meta.value()?.parse::<LitStr>() {
-                    resource_name = Some(value.value());
-                }
+            } else if meta.path.is_ident("resource_name")
+                && let Ok(value) = meta.value()?.parse::<LitStr>()
+            {
+                resource_name = Some(value.value());
             }
             Ok(())
         });
 
-        Self { resource_id, resource_name }
+        Self {
+            resource_id,
+            resource_name,
+        }
     }
 }
 
@@ -35,16 +38,31 @@ impl SecurityResourceArgs {
 // 工具函数
 // =============================================================================
 
+/// Finds `#[security_resource(...)]` among the method attributes and parses its arguments.
+///
+/// ---
+///
 /// 从方法属性中查找 `#[security_resource(...)]` 并解析参数。
-pub(crate) fn find_security_resource_attr(attrs: &[syn::Attribute]) -> Option<SecurityResourceArgs> {
+pub(crate) fn find_security_resource_attr(
+    attrs: &[syn::Attribute],
+) -> Option<SecurityResourceArgs> {
     for attr in attrs {
-        if attr.path().get_ident().map(|i| i == "security_resource").unwrap_or(false) {
+        if attr
+            .path()
+            .get_ident()
+            .map(|i| i == "security_resource")
+            .unwrap_or(false)
+        {
             return Some(SecurityResourceArgs::parse_from_attr(attr));
         }
     }
     None
 }
 
+/// Extracts the path argument of get/post/put/delete from the function attributes.
+///
+/// ---
+///
 /// 从函数属性中提取 get/post/put/delete 的路径参数。
 pub(crate) fn extract_route_path_from_fn_attrs(attrs: &[syn::Attribute]) -> String {
     for attr in attrs {
@@ -60,6 +78,10 @@ pub(crate) fn extract_route_path_from_fn_attrs(attrs: &[syn::Attribute]) -> Stri
     "/".to_string()
 }
 
+/// Parses the path in `#[get("/path")]` or `#[get(path = "/path")]`.
+///
+/// ---
+///
 /// 解析 `#[get("/path")]` 或 `#[get(path = "/path")]` 中的路径。
 pub(crate) fn parse_route_macro_path(attr: &syn::Attribute) -> String {
     if let Ok(lit) = attr.parse_args::<LitStr>() {
@@ -68,10 +90,10 @@ pub(crate) fn parse_route_macro_path(attr: &syn::Attribute) -> String {
 
     let mut path = String::new();
     let _ = attr.parse_nested_meta(|meta| {
-        if meta.path.is_ident("path") {
-            if let Ok(value) = meta.value()?.parse::<LitStr>() {
-                path = value.value();
-            }
+        if meta.path.is_ident("path")
+            && let Ok(value) = meta.value()?.parse::<LitStr>()
+        {
+            path = value.value();
         }
         Ok(())
     });
@@ -83,6 +105,10 @@ pub(crate) fn parse_route_macro_path(attr: &syn::Attribute) -> String {
     }
 }
 
+/// Finds a mapping attribute and returns (http_method, path).
+///
+/// ---
+///
 /// 查找 mapping 属性并返回 (http_method, path)。
 pub(crate) fn find_mapping_attr(attrs: &[syn::Attribute]) -> Option<(&str, String)> {
     for attr in attrs {
@@ -102,6 +128,11 @@ pub(crate) fn find_mapping_attr(attrs: &[syn::Attribute]) -> Option<(&str, Strin
     None
 }
 
+/// Parses the path argument of a mapping macro.
+/// Supports `#[get_mapping("/path")]` or `#[get_mapping(path = "/path")]`
+///
+/// ---
+///
 /// 解析 mapping 宏的路径参数。
 /// 支持 `#[get_mapping("/path")]` 或 `#[get_mapping(path = "/path")]`
 pub(crate) fn parse_mapping_path(attr: &syn::Attribute) -> String {
@@ -111,10 +142,10 @@ pub(crate) fn parse_mapping_path(attr: &syn::Attribute) -> String {
 
     let mut path = String::new();
     let _ = attr.parse_nested_meta(|meta| {
-        if meta.path.is_ident("path") {
-            if let Ok(value) = meta.value()?.parse::<LitStr>() {
-                path = value.value();
-            }
+        if meta.path.is_ident("path")
+            && let Ok(value) = meta.value()?.parse::<LitStr>()
+        {
+            path = value.value();
         }
         Ok(())
     });
@@ -126,6 +157,10 @@ pub(crate) fn parse_mapping_path(attr: &syn::Attribute) -> String {
     }
 }
 
+/// Extracts the base_path of rest_controller.
+///
+/// ---
+///
 /// 提取 rest_controller 的 base_path。
 pub(crate) fn extract_rest_controller_path(attrs: &[syn::Attribute]) -> String {
     for attr in attrs {
@@ -134,22 +169,24 @@ pub(crate) fn extract_rest_controller_path(attrs: &[syn::Attribute]) -> String {
             .get_ident()
             .map(|i| i == "rest_controller")
             .unwrap_or(false)
+            && let Ok(lit) = attr.parse_args::<LitStr>()
         {
-            if let Ok(lit) = attr.parse_args::<LitStr>() {
-                return lit.value();
-            }
+            return lit.value();
         }
     }
     "".to_string()
 }
 
+/// Extracts the controller name from the `impl` self type.
+///
+/// ---
+///
 /// 从 impl self_ty 提取 controller 名称。
 pub(crate) fn extract_controller_name(ty: &syn::Type) -> String {
-    if let syn::Type::Path(type_path) = ty {
-        if let Some(segment) = type_path.path.segments.last() {
-            return segment.ident.to_string();
-        }
+    if let syn::Type::Path(type_path) = ty
+        && let Some(segment) = type_path.path.segments.last()
+    {
+        return segment.ident.to_string();
     }
     "Controller".to_string()
 }
-

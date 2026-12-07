@@ -1,3 +1,12 @@
+//! # Configuration Loader
+//!
+//! Loads `application.toml` and the profile configuration from the filesystem,
+//! merges them with the default configuration, and returns the result (which
+//! `Application` stores and keeps as an `Arc<Value>`).
+//! Configuration query and deserialization functions live in `utils::core_util`.
+//!
+//! ---
+//!
 //! # 配置加载器
 //!
 //! 负责从文件系统加载 `application.toml` 和 profile 配置，
@@ -10,6 +19,15 @@ use std::fs;
 use std::path::PathBuf;
 use toml::Value;
 
+/// Loads and merges the global configuration
+///
+/// Flow:
+/// 1. Loads the user configuration (application.toml).
+/// 2. If a profile is specified, loads application-{profile}.toml and merges it in.
+/// 3. Merges the user configuration on top of the Application default configuration and returns the final configuration.
+///
+/// ---
+///
 /// 加载并合并全局配置
 ///
 /// 流程：
@@ -24,6 +42,10 @@ pub(crate) fn global_config_load(default_config: Value) -> Result<Value> {
     Ok(final_config)
 }
 
+/// Loads the user configuration files
+///
+/// ---
+///
 /// 加载用户配置文件
 fn load_user_config() -> Result<Value> {
     // 1. 加载基础配置 application.toml
@@ -42,17 +64,26 @@ fn load_user_config() -> Result<Value> {
         });
 
     // 3. 如果有 Profile，加载对应文件并合并
-    if let Some(profile_name) = profile {
-        if !profile_name.is_empty() {
-            let profile_filename = format!("application-{}.toml", profile_name);
-            let profile_config = load_toml_file(&profile_filename)?;
-            return Ok(merge_toml_values(base_config, profile_config));
-        }
+    if let Some(profile_name) = profile
+        && !profile_name.is_empty()
+    {
+        let profile_filename = format!("application-{}.toml", profile_name);
+        let profile_config = load_toml_file(&profile_filename)?;
+        return Ok(merge_toml_values(base_config, profile_config));
     }
 
     Ok(base_config)
 }
 
+/// Loads a single TOML file from the standard locations
+///
+/// Lookup order:
+/// 1. The `CONFIG_DIR` environment variable
+/// 2. `./resources/`
+/// 3. `<exe_dir>/resources/`
+///
+/// ---
+///
 /// 从标准路径加载单个 TOML 文件
 ///
 /// 查找顺序：
@@ -73,10 +104,10 @@ fn load_toml_file(filename: &str) -> Result<Value> {
     }
 
     // 3. 检查可执行文件目录
-    if let Ok(exe_path) = std::env::current_exe() {
-        if let Some(exe_dir) = exe_path.parent() {
-            candidate_paths.push(exe_dir.join("resources").join(filename));
-        }
+    if let Ok(exe_path) = std::env::current_exe()
+        && let Some(exe_dir) = exe_path.parent()
+    {
+        candidate_paths.push(exe_dir.join("resources").join(filename));
     }
 
     // 4. 遍历查找

@@ -1,4 +1,45 @@
+//! # Scheduled Job Plugin
+//!
+//! > **Experimental status and unsafe boundaries**
+//! >
+//! > - This is an experimental 0.x release; the public API may change in breaking ways.
+//! > - Trait injection relies on the current Rust fat-pointer layout (not a language guarantee, nor a stable ABI); run the test suite before upgrading the compiler.
+//! > - The recovered vtable is valid only inside the current process; never persist it or pass it across processes.
+//!
+//! Registers scheduled jobs declaratively and drives them autonomously:
+//!
+//! - `#[cron_job]` applies to a parameterless `async fn`, while `#[scheduled]` applies to a component `impl` block
+//!   (methods annotated with `#[cron_job(...)]` inside that block become job bodies); both register job descriptors at
+//!   compile time, which are collected through `inventory`;
+//! - During the finalize phase [`SchedulePlugin`] reads the configuration and the job descriptors, parses the trigger
+//!   rules, resolves the target component instances, and registers the scheduling tasks with the application's
+//!   background task factory;
+//! - The framework starts and quiesces the scheduling tasks uniformly (cancel → grace period → forced abort), so a job
+//!   body can safely hold component instances and its references are guaranteed to be released before the components
+//!   are destroyed.
+//!
+//! Configuration keys:
+//!
+//! - `[app] timezone`: the time zone used to compute trigger instants (`local` by default, or `+HH:MM` / `-HH:MM`);
+//!   it shares the same offset as the log timestamps;
+//! - `[cron] shutdown_grace_ms`: the grace period in milliseconds to wait for in-flight jobs on shutdown; defaults to 5000;
+//! - `[cron.jobs."<job name>"]`: per-job overrides; `expr` / `every` override the trigger rule declared on the macro
+//!   (a complete replacement that is never merged with the macro defaults), and `enabled = false` disables that job.
+//!
+//! Trigger rules follow the merged global configuration (both the profile-layered configuration and the user default
+//! configuration may override them); unregistered job names, invalid trigger rules, and providing both `expr` and
+//! `every` all fail at startup. See the crate README for the complete documentation (job shapes, naming rules,
+//! runtime semantics, logging and troubleshooting).
+//!
+//! ---
+//!
 //! # 定时任务插件
+//!
+//! > **实验性与 unsafe 边界**
+//! >
+//! > - 当前为 0.x 实验性版本，公开 API 可能发生破坏性变更。
+//! > - trait 注入依赖当前 Rust 的胖指针布局（非语言标准承诺，也不是稳定 ABI），升级编译器前请先运行测试。
+//! > - 还原出的 vtable 仅在当前进程内有效，禁止持久化或跨进程传递。
 //!
 //! 以声明式方式注册定时任务并自主调度：
 //!
