@@ -16,6 +16,8 @@ English | [简体中文](README.zh-CN.md)
 - **Trait object injection**: `#[injectable]` + `#[inject]` support `Arc<dyn Trait>` (the unique implementation), a name-selected implementation, and `Vec<Arc<dyn Trait>>` (collect every implementation)
 - **Smart lifecycle management**: computes the component dependency topology automatically, runs create → init in order, and destroys in reverse order on exit
 - **Conditional registration**: `condition = ComponentCondition::on_missing_trait::<dyn T>()` enables the "default implementation + user override" pattern
+- **Definition transformation**: plugins can add, remove or replace component definitions from configuration before creation (e.g. one component group per configured datasource)
+- **Method-level AOP**: `#[aspect]` + `#[advise]` generate a proxy with both typed aspects (`Around`: access to the original argument tuple and typed result) and lightweight aspects (`mode = "simple"` / `SimpleAspect`: `before` / `after`, failure error available, no extra bounds); consumers keep injecting `Arc<dyn Trait>` (provided by the `simple-starter-aop` plugin)
 - **Distributed routing**: Web routes are defined where they belong and collected automatically at startup — no central mounting required
 - **Declarative scheduled jobs**: `#[cron_job]` / `#[scheduled]` turn free functions or component methods into scheduled jobs whose triggers can be overridden by configuration (provided by the `simple-starter-schedule` plugin)
 - **Layered configuration system**: `application.toml` merged automatically with multi-environment profiles
@@ -29,6 +31,7 @@ English | [简体中文](README.zh-CN.md)
 |---|---|---|
 | **simple-starter-core** | Runtime core: component model, dependency injection, plugin system, configuration management, event system | [README](./simple-starter-core/README.md) |
 | **simple-starter-macro** | Procedural macro collection: code expansion for declarative annotations such as component registration, dependency injection and route mounting | [README](./simple-starter-macro/README.md) |
+| **simple-starter-aop** | AOP plugin: typed method-level aspects with argument/result access and lightweight `before` / `after` aspects (`#[aspect]` / `#[advise]`) | [README](./simple-starter-aop/README.md) |
 | **simple-starter-web** | Web plugin: Axum integration, automatic route collection, unified JSON responses, listener extensions | [README](./simple-starter-web/README.md) |
 | **simple-starter-security** | Security plugin: compile-time resource collection, whitelist bypass, user authentication and permission checks | [README](./simple-starter-security/README.md) |
 | **simple-starter-schedule** | Scheduled job plugin: declarative job registration, configuration-driven triggers, graceful shutdown | [README](./simple-starter-schedule/README.md) |
@@ -40,18 +43,20 @@ simple-starter-macro (pure procedural macros, depends on no module)
         ↑
 simple-starter-core (runtime engine, depends on and re-exports the core macros)
         ↑
+        ├── simple-starter-aop (AOP plugin, depends on core + macro)
         ├── simple-starter-web (Axum Web integration, depends on core + macro)
         ├── simple-starter-security (security middleware, depends on core + web)
         └── simple-starter-schedule (scheduled job plugin, depends on core + macro)
 ```
 
 - **simple-starter-core**: the engine at the heart of the framework; it depends on no business module. It depends on and re-exports the core macros, so depending on core alone is enough to use macros such as `#[component]`.
-- **simple-starter-macro**: a pure procedural macro crate. The code it expands references the runtime through absolute paths (`::simple_starter_core::...`, `::simple_starter_web::...`, `::simple_starter_schedule::...`) and has zero dependencies of its own. Note: a procedural macro crate can only export macros; regular types are exported by their respective modules.
+- **simple-starter-macro**: a pure procedural macro crate. The code it expands references the runtime through absolute paths (`::simple_starter_core::...`, `::simple_starter_aop::...`, `::simple_starter_web::...`, `::simple_starter_schedule::...`) and has zero dependencies of its own. Note: a procedural macro crate can only export macros; regular types are exported by their respective modules.
+- **simple-starter-aop**: depends on core + macro and re-exports the AOP macros (`#[aspect]` / `#[advise]`); register `AopPlugin` to enable aspect proxying.
 - **simple-starter-web**: depends on core and re-exports the Web-related macros.
 - **simple-starter-security**: depends on core + web and re-exports the security-related macros.
 - **simple-starter-schedule**: depends on core and re-exports the scheduled job macros (`#[cron_job]` / `#[scheduled]`).
 
-Dependency rules on the user side: depend only on `simple-starter-core` for the core capabilities (components, DI, events); depend on `simple-starter-schedule` for scheduled jobs; depend on `simple-starter-web` for Web route macros; depend on `simple-starter-security` for security macros. None of them requires a direct dependency on `simple-starter-macro`.
+Dependency rules on the user side: depend only on `simple-starter-core` for the core capabilities (components, DI, events); depend on `simple-starter-aop` for method-level AOP (and register `AopPlugin`); depend on `simple-starter-schedule` for scheduled jobs; depend on `simple-starter-web` for Web route macros; depend on `simple-starter-security` for security macros. None of them requires a direct dependency on `simple-starter-macro`.
 
 ## Quick start
 
@@ -98,6 +103,7 @@ fn main() {
 simple-starter/
 ├── simple-starter-core/      # Runtime core (the key module — see its README)
 ├── simple-starter-macro/     # Procedural macro collection
+├── simple-starter-aop/       # AOP plugin
 ├── simple-starter-web/       # Web plugin
 ├── simple-starter-security/  # Security plugin
 ├── simple-starter-schedule/  # Scheduled job plugin

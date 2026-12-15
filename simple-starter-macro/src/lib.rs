@@ -10,6 +10,7 @@
 //!
 //! - **core**: `#[component]`, `#[provider]`, `#[configuration]`, `#[inject]`,
 //!   `#[injectable]`, `#[event_listener]`, `#[lifecycle]`
+//! - **aop** (re-exported by `simple-starter-aop`): `#[aspect]`, `#[advise]`
 //! - **web**: `#[rest_controller]`, `#[get]` / `#[post]` / `#[put]` / `#[delete]`,
 //!   `#[get_mapping]` / `#[post_mapping]` / `#[put_mapping]` / `#[delete_mapping]`,
 //!   `#[json_response]`
@@ -24,8 +25,8 @@
 //! # Usage
 //!
 //! Business code usually does **not depend on this crate directly**: the core macros are
-//! re-exported by `simple-starter-core`, while the web / security / scheduled job macros are
-//! re-exported by the corresponding plugin crates.
+//! re-exported by `simple-starter-core`, the AOP macros by `simple-starter-aop`, while the
+//! web / security / scheduled job macros are re-exported by the corresponding plugin crates.
 //!
 //! The examples in the macro documentation below are marked `ignore`: they show the usage shape
 //! inside the host crate and depend on business-side types (such as custom components and traits),
@@ -45,6 +46,7 @@
 //!
 //! - **core**：`#[component]`、`#[provider]`、`#[configuration]`、`#[inject]`、
 //!   `#[injectable]`、`#[event_listener]`、`#[lifecycle]`
+//! - **aop**（由 `simple-starter-aop` 重导出）：`#[aspect]`、`#[advise]`
 //! - **web**：`#[rest_controller]`、`#[get]` / `#[post]` / `#[put]` / `#[delete]`、
 //!   `#[get_mapping]` / `#[post_mapping]` / `#[put_mapping]` / `#[delete_mapping]`、
 //!   `#[json_response]`
@@ -58,10 +60,12 @@
 //! # 使用方式
 //!
 //! 业务代码通常**不直接依赖本 crate**：核心宏由 `simple-starter-core` 重导出，
-//! Web / 安全 / 定时任务宏由对应插件 crate 重导出。
+//! AOP 宏由 `simple-starter-aop` 重导出，Web / 安全 / 定时任务宏由对应插件 crate 重导出。
 //!
 //! 下方各宏文档中的示例标记为 `ignore`：它们展示的是宿主 crate 内的使用形态，
 //! 依赖业务侧类型（如自定义组件与 trait），无法在本 crate 内独立编译。
+
+mod aop;
 
 mod core {
     pub(crate) mod component_macro;
@@ -131,6 +135,90 @@ use proc_macro::TokenStream;
 #[proc_macro_attribute]
 pub fn component(args: TokenStream, item: TokenStream) -> TokenStream {
     core::component_macro::component_macro(args, item)
+}
+
+/// Generates a method-level aspect proxy (typed `Around` or lightweight `SimpleAspect`) for a trait
+/// implementation.
+///
+/// Applied to `impl Trait for Type`, this macro generates a proxy type implementing the same
+/// trait: global advice listed in `#[aspect(advice = [...])]` applies to every method, and methods
+/// marked with [`#[advise(AdviceType)]`](macro@advise) add method-specific advice (global advice
+/// wraps outer, method advice inner; duplicate types are applied once). Every definition of the
+/// impl type is proxied; consumers inject the component by trait (`Arc<dyn Trait>`).
+///
+/// This macro is re-exported by the `simple-starter-aop` crate and requires `AopPlugin` to be
+/// registered on the application.
+///
+/// Advice components are resolved by concrete type (component name is arbitrary); exactly one
+/// instance per advice type is required. Advice receives `(ctx, args, next)` where `args` is the
+/// owned argument tuple and `next(args)` returns the typed result. Advised methods must be
+/// `async`, take `&self`, be non-generic, return `anyhow::Result<T>`, and their arguments/results
+/// must satisfy the `Around` bounds (`Debug + Clone + Send + Sync + 'static` for arguments). When
+/// global advice is present, every method in the impl must satisfy these requirements.
+///
+/// Use `#[aspect(mode = "simple", advice = [...])]` with `SimpleAspect` (`before`/`after`) instead
+/// of `Around`: arguments and results are not inspected and need no extra bounds.
+///
+/// Usage:
+/// ```ignore
+/// #[aspect(advice = [AuthAspect])]
+/// impl Greeter for HelloGreeter {
+///     #[advise(LogAspect)]
+///     async fn greet(&self, name: String) -> anyhow::Result<String> {
+///         Ok(format!("Hello, {name}"))
+///     }
+/// }
+/// ```
+///
+/// ---
+///
+/// 为 trait 实现生成方法级切面代理（强类型 `Around` 或轻量 `SimpleAspect`）。
+///
+/// 作用在 `impl Trait for Type` 上，宏生成一个实现同一 trait 的代理类型：
+/// `#[aspect(advice = [...])]` 中的全局 advice 应用于全部方法，带
+/// [`#[advise(AdviceType)]`](macro@advise) 标记的方法再追加方法级 advice（全局在外层、
+/// 方法级在内层，同类型 advice 只执行一次）。该类型的所有定义都会被代理；消费方按 trait 注入
+/// （`Arc<dyn Trait>`）。
+///
+/// 本宏由 `simple-starter-aop` crate 重导出，使用前需要在应用上注册 `AopPlugin`。
+///
+/// advice 组件按具体类型解析（组件名任意），每种 advice 类型必须恰好有一个实例。advice 收到
+/// `(ctx, args, next)`，其中 `args` 是 owned 参数元组，`next(args)` 返回强类型结果。
+/// 被通知方法必须为 `async`、`&self`、非泛型、返回 `anyhow::Result<T>`，参数与返回值需满足
+/// `Around` 的约束（参数要求 `Debug + Clone + Send + Sync + 'static`）。存在全局 advice 时，
+/// impl 中的每个方法都必须满足这些要求。
+///
+/// 使用 `#[aspect(mode = "simple", advice = [...])]` 配合 `SimpleAspect`（`before`/`after`）时，
+/// 参数与返回值不被检查，也不需要额外类型约束。
+#[proc_macro_attribute]
+pub fn aspect(args: TokenStream, item: TokenStream) -> TokenStream {
+    let item_impl = match syn::parse2::<syn::ItemImpl>(item.into()) {
+        Ok(impl_block) => impl_block,
+        Err(error) => return error.to_compile_error().into(),
+    };
+    aop::aspect_macro::aspect_on_impl(args, item_impl)
+        .unwrap_or_else(|error| error.to_compile_error().into())
+}
+
+/// Marks a method inside an `#[aspect]` impl as advised.
+///
+/// This attribute is only a marker: it is consumed and removed by the outer [`#[aspect]`](macro@aspect)
+/// macro. Using it without `#[aspect]` is a compile error.
+///
+/// ---
+///
+/// 标记 `#[aspect]` impl 中需要经过通知的方法。
+///
+/// 该属性仅作为标记，由外层 [`#[aspect]`](macro@aspect) 宏读取并移除；脱离 `#[aspect]`
+/// 单独使用会编译报错。
+#[proc_macro_attribute]
+pub fn advise(_args: TokenStream, _item: TokenStream) -> TokenStream {
+    syn::Error::new(
+        proc_macro2::Span::call_site(),
+        "#[advise(...)] must be used on a method inside an impl block annotated with #[aspect]",
+    )
+    .to_compile_error()
+    .into()
 }
 
 /// Marks a trait implementation as available for trait object injection.

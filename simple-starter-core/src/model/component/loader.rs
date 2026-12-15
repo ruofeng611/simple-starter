@@ -1,9 +1,9 @@
 //! # Component assembly flow (loading and destruction)
 //!
-//! Implementation of the `ComponentContainer` lifecycle methods: registration -> condition filtering
-//! -> graph building -> topological sort -> creation with immediate initialization ->
-//! container-ready batch (after_all_ready), plus the before-destruction batch (before_destroy) and
-//! reverse-order destruction.
+//! Implementation of the `ComponentContainer` lifecycle methods: definition collection and
+//! transformation -> registration and condition filtering -> graph building -> topological sort ->
+//! creation with immediate initialization -> container-ready batch (after_all_ready), plus the
+//! before-destruction batch (before_destroy) and reverse-order destruction.
 //!
 //! Kept separate from the container query API (see [`super`]): assembly is a one-off startup-time
 //! process, while queries are the high-frequency runtime API. Startup-local data such as the load
@@ -13,8 +13,8 @@
 //!
 //! # 组件装配流程（加载与销毁）
 //!
-//! `ComponentContainer` 生命周期方法的实现：注册 → 条件过滤 → 建图 → 拓扑排序
-//! → 创建并立即初始化 → 容器就绪批次（after_all_ready），
+//! `ComponentContainer` 生命周期方法的实现：定义收集与变换 → 注册与条件过滤 → 建图
+//! → 拓扑排序 → 创建并立即初始化 → 容器就绪批次（after_all_ready），
 //! 以及销毁前批次（before_destroy）与逆序销毁。
 //!
 //! 与容器查询 API（见 [`super`]）分离：装配是启动期一次性过程，
@@ -22,8 +22,9 @@
 
 use super::lifecycle::{LifecycleRegistration, build_lifecycle_index};
 use super::{
-    ComponentContainer, ComponentKey, ComponentLifecycle, ComponentProcessor,
-    ComponentProcessorFactory, PrimaryRegistration, TraitImplRegistration,
+    ComponentContainer, ComponentDefinition, ComponentKey, ComponentLifecycle, ComponentProcessor,
+    ComponentProcessorFactory, DefinitionSet, DefinitionTransformerRegistry, PrimaryRegistration,
+    TraitImplRegistration,
 };
 use crate::model::condition::{ComponentCondition, ConditionContext};
 use crate::model::context::global_context::{clear_container_snapshot, install_container_snapshot};
@@ -43,9 +44,10 @@ use toml::Value;
 impl ComponentContainer {
     /// Loads and initializes all components
     ///
-    /// Consists of four steps:
-    /// 1. Registration phase: scan the inventory factories, verify name uniqueness, filter by
-    ///    conditions, and build the indexes needed by the creation phase.
+    /// Consists of three steps:
+    /// 1. Definition and registration phase: collect the inventory factories into transformable
+    ///    definitions, apply the registered definition transformers, verify name uniqueness, install
+    ///    processors, filter by conditions, and build the indexes needed by the creation phase.
     /// 2. Creation and initialization phase: build the graph by expanding the three kinds of
     ///    dependencies (name/trait/type) → Kahn topological sort → create in order, and **initialize
     ///    each component immediately** after its creation completes (init semantics: executed right
@@ -61,13 +63,16 @@ impl ComponentContainer {
     /// receiver form): it is cloned internally on demand (dispatched to component create).
     /// `enable_global_snapshot` controls whether the global container snapshot is installed (the data
     /// source of `app_container`).
+    /// `transformers` holds the definition transformers registered by plugins during `assemble`; it is
+    /// applied after collection and before installation.
     ///
     /// ---
     ///
     /// 加载并初始化所有组件
     ///
-    /// 包含四个步骤：
-    /// 1. 注册阶段：扫描 inventory 工厂、校验名称唯一、条件过滤，构建创建阶段索引。
+    /// 包含三个步骤：
+    /// 1. 定义与注册阶段：收集 inventory 工厂为可变换定义、应用已注册的定义转换器、
+    ///    校验名称唯一并安装处理器、条件过滤，构建创建阶段索引。
     /// 2. 创建与初始化阶段：建图展开三类依赖（名称/trait/类型）→ Kahn 拓扑
     ///    排序 → 按序创建，每个组件创建完成后**立即初始化**（init 语义：注入完成后
     ///    即执行，对应 Spring `@PostConstruct`；拓扑序保证依赖组件先完成初始化）。
@@ -80,12 +85,14 @@ impl ComponentContainer {
     /// `config` 为合并后的全局配置（`&Arc` 借用，与容器接收者形态统一）：
     /// 内部按需 clone（组件 create 分发）。
     /// `enable_global_snapshot` 控制是否安装全局容器快照（`app_container` 的数据来源）。
+    /// `transformers` 为插件在 `assemble` 阶段注册的定义转换器，在定义收集后、安装前应用。
     pub(crate) async fn load(
         self: &Arc<Self>,
         config: &Arc<Value>,
         enable_global_snapshot: bool,
+        transformers: DefinitionTransformerRegistry,
     ) -> anyhow::Result<()> {
-        let plan = register_components(self, config)?;
+        let plan = register_components(self, config, transformers)?;
         run_creation(plan, self, config).await?;
         // 全部组件创建与初始化完成：冻结全部存储为不可变快照，
         // 此后运行期查询零锁读，装配期写被类型层面拒绝
@@ -223,12 +230,12 @@ struct LoadPlan {
 ///
 /// 单个组件的创建计划（依赖声明来自编译期工厂元数据）
 struct PlanEntry {
-    /// Concrete type dependencies (list of component names)
+    /// Name dependencies (component name list)
     ///
     /// ---
     ///
-    /// 具体类型依赖（组件名列表）
-    dependencies: Vec<&'static str>,
+    /// 名称依赖（组件名列表）
+    dependencies: Vec<String>,
     /// List of TypeIds of trait dependencies (expanded into all implementing components when building
     /// the graph)
     ///
@@ -256,66 +263,39 @@ struct PlanEntry {
 
 /// Component registration phase
 ///
-/// Iterates over the factories collected by inventory, verifies name uniqueness, stores them in the
-/// container repository, builds the indexes required by the creation phase, and returns the load
-/// plan.
+/// Collects the inventory factories into transformable definitions, applies the definition
+/// transformers registered during the plugin assembly phase, verifies name uniqueness, installs the
+/// processors into the container repository, filters by conditions, builds the indexes required by
+/// the creation phase, and returns the load plan.
 ///
 /// ---
 ///
 /// 注册组件阶段
 ///
-/// 遍历 inventory 收集的工厂，校验名称唯一性，存入容器仓库，
-/// 构建创建阶段所需的索引并返回加载计划。
+/// 将 inventory 工厂收集为可变换定义，应用插件装配期注册的定义转换器，
+/// 校验名称唯一性并安装处理器到容器仓库，条件过滤后构建创建阶段所需的索引，
+/// 返回加载计划。
 fn register_components(
     container: &Arc<ComponentContainer>,
     config: &Value,
+    transformers: DefinitionTransformerRegistry,
 ) -> anyhow::Result<LoadPlan> {
-    let mut entries: HashMap<String, PlanEntry> = HashMap::new();
-    let mut registered_names: HashSet<String> = HashSet::new();
+    // 1. 收集 inventory 定义为可变换定义集
+    let mut definitions = DefinitionSet::from_definitions(collect_definitions());
 
-    // 1. 遍历所有注册的工厂
-    for factory in inventory::iter::<ComponentProcessorFactory> {
-        let name = factory.name;
+    // 2. 定义期转换（新增/移除/替换），按 order 升序稳定执行
+    transformers.apply_all(&mut definitions, config)?;
 
-        // 2. 严格的名称唯一性检查（组件名即全局唯一 key，跨类型重名亦被拒绝）
-        if registered_names.contains(name) {
-            return Err(anyhow::anyhow!(
-                "Duplicate component name detected: '{}'. Component names must be globally unique.",
-                name
-            ));
-        }
-        registered_names.insert(name.to_string());
+    // 3. 名称唯一校验 + 构造处理器并安装到仓库
+    let mut entries = install_definitions(container, definitions.into_definitions())?;
 
-        // 3. 构造组件 Wrapper (此时 inner 为 None)
-        let processor: Box<dyn ComponentProcessor> = (factory.constructor)();
-
-        container
-            .repository
-            .get_mut()
-            .expect("repository must be mutable during registration")
-            .insert(name.to_string(), processor);
-
-        // 4. 记录创建计划（名称依赖 + trait 依赖 + 类型依赖）
-        let trait_type_ids: Vec<TypeId> = factory.trait_dependencies.to_vec();
-        let type_type_ids: Vec<TypeId> = factory.type_dependencies.to_vec();
-        entries.insert(
-            name.to_string(),
-            PlanEntry {
-                dependencies: Vec::from(factory.dependencies),
-                trait_dependencies: trait_type_ids,
-                type_dependencies: type_type_ids,
-                condition: factory.condition.map(|get_condition| get_condition()),
-            },
-        );
-    }
-
-    // 5. 注册期条件过滤（不满足的组件从仓库与计划中移除，不参与创建）
+    // 4. 注册期条件过滤（不满足的组件从仓库与计划中移除，不参与创建）
     filter_components_by_condition(&mut entries, container, config)?;
 
-    // 6. 构建 primary 索引（条件过滤后，校验 primary 名字对应组件存在、同类型唯一）
+    // 5. 构建 primary 索引（条件过滤后，校验 primary 名字对应组件存在、同类型唯一）
     build_primary_index(container)?;
 
-    // 7. 构建创建阶段所需索引（启动期局部数据，加载完成后即释放）
+    // 6. 构建创建阶段所需索引（启动期局部数据，加载完成后即释放）
     let trait_impl_index = build_trait_impl_index();
     let impl_registration_index = build_impl_registration_index();
     // 组件名快照已由 entries 的 key 集表达（条件过滤同步移除仓库与计划，两者等价）
@@ -334,9 +314,93 @@ fn register_components(
     })
 }
 
+/// Collects the inventory factories into transformable definitions
+///
+/// The lazy condition constructor is evaluated here (registration-time semantics); the static
+/// constructor function pointer is wrapped into a boxed closure so that both origins share the same
+/// definition representation.
+///
+/// ---
+///
+/// 将 inventory 工厂收集为可变换定义
+///
+/// 惰性条件构造函数在此求值（注册期语义）；静态构造器函数指针包装为装箱闭包，
+/// 使静态与动态来源共用同一种定义表示。
+fn collect_definitions() -> Vec<ComponentDefinition> {
+    let mut definitions = Vec::new();
+    for factory in inventory::iter::<ComponentProcessorFactory> {
+        definitions.push(ComponentDefinition {
+            name: factory.name.to_string(),
+            component_type_id: factory.type_id,
+            dependencies: factory
+                .dependencies
+                .iter()
+                .map(|name| (*name).to_string())
+                .collect(),
+            trait_dependencies: factory.trait_dependencies.to_vec(),
+            type_dependencies: factory.type_dependencies.to_vec(),
+            condition: factory.condition.map(|get_condition| get_condition()),
+            constructor: Arc::new(move || (factory.constructor)()),
+        });
+    }
+    definitions
+}
+
+/// Verifies name uniqueness, constructs the processors, and installs them into the repository
+///
+/// ---
+///
+/// 校验名称唯一性、构造处理器并安装到仓库
+fn install_definitions(
+    container: &Arc<ComponentContainer>,
+    definitions: Vec<ComponentDefinition>,
+) -> anyhow::Result<HashMap<String, PlanEntry>> {
+    let mut entries = HashMap::with_capacity(definitions.len());
+    let mut registered_names = HashSet::with_capacity(definitions.len());
+
+    for definition in definitions {
+        // 严格的名称唯一性检查（组件名即全局唯一 key，跨类型重名亦被拒绝）
+        if !registered_names.insert(definition.name.clone()) {
+            return Err(anyhow::anyhow!(
+                "Duplicate component name detected: '{}'. Component names must be globally unique.",
+                definition.name
+            ));
+        }
+
+        // 构造组件 Wrapper (此时 inner 为 None)，并校验定义声明的类型与处理器一致
+        let processor = (definition.constructor)();
+        let actual_type_id = processor.declared_type_id();
+        if actual_type_id != definition.component_type_id {
+            return Err(anyhow!(
+                "Component '{}' type mismatch: definition declares {:?}, processor reports {:?}",
+                definition.name,
+                definition.component_type_id,
+                actual_type_id
+            ));
+        }
+        container
+            .repository
+            .get_mut()
+            .expect("repository must be mutable during registration")
+            .insert(definition.name.clone(), processor);
+
+        entries.insert(
+            definition.name,
+            PlanEntry {
+                dependencies: definition.dependencies,
+                trait_dependencies: definition.trait_dependencies,
+                type_dependencies: definition.type_dependencies,
+                condition: definition.condition,
+            },
+        );
+    }
+
+    Ok(entries)
+}
+
 /// Condition filtering during registration
 ///
-/// Two-phase semantics: after all inventory factories have been registered, conditions are evaluated
+/// Two-phase semantics: after all definitions have been installed, conditions are evaluated
 /// uniformly, and components that do not qualify are removed from the repository and the creation
 /// plan so that they take no part in later creation. Conditions depend only on "registration
 /// information + global configuration", so the evaluation result is independent of the component
@@ -347,13 +411,14 @@ fn register_components(
 /// to be absent, B requires A to be absent) both register; there is no fixed-point iteration, and
 /// predictable semantics take priority.
 ///
-/// Only inventory components carry condition declarations.
+/// Condition declarations may come from inventory factories or transformer-supplied definitions;
+/// filtering applies uniformly to every installed definition.
 ///
 /// ---
 ///
 /// 注册期条件过滤
 ///
-/// 两阶段语义：inventory 工厂全量登记后统一评估，不满足者从仓库与创建
+/// 两阶段语义：全部定义安装完成后统一评估，不满足者从仓库与创建
 /// 计划中移除，使其不参与后续创建。条件仅依赖"注册信息 + 全局配置"，
 /// 评估结果与组件创建顺序无关（对齐 Spring 的 bean definition 期条件评估语义）。
 ///
@@ -361,7 +426,7 @@ fn register_components(
 /// 链式互斥条件（A 条件是 B 不存在、B 条件是 A 不存在）两者都注册，
 /// 不做不动点迭代，语义可预测优先。
 ///
-/// 仅 inventory 组件携带条件声明。
+/// 条件声明可来自 inventory 工厂或转换器生成的定义；条件过滤对全部已安装定义统一执行。
 fn filter_components_by_condition(
     entries: &mut HashMap<String, PlanEntry>,
     container: &Arc<ComponentContainer>,
@@ -560,14 +625,15 @@ fn build_creation_graph(plan: &LoadPlan) -> anyhow::Result<CreationGraph> {
 
         // 1. 名称依赖：依赖未注册时在此 fail-fast
         for dep_name in &entry.dependencies {
-            if !plan.entries.contains_key(*dep_name) {
+            if !plan.entries.contains_key(dep_name.as_str()) {
                 return Err(anyhow!(
-                    "Component depends on '{}', but '{}' is not registered.",
+                    "Component '{}' depends on '{}', but '{}' is not registered.",
+                    name,
                     dep_name,
                     dep_name
                 ));
             }
-            deps.insert(dep_name.to_string());
+            deps.insert(dep_name.clone());
         }
 
         // 2. trait 依赖：展开为全部实现组件的全部实例
@@ -830,8 +896,9 @@ fn resolve_lifecycle(
     key: &ComponentKey,
 ) -> Option<Arc<dyn ComponentLifecycle>> {
     let processor = container.repository.get()?.get(key)?;
-    let regs = lifecycle_index.get(&ComponentProcessor::type_id(&**processor))?;
-    let arc_any = processor.get_inner_arc_any()?;
+    // 声明类型：切面代理下仍是原类型 T，生命周期注册按 T 登记
+    let regs = lifecycle_index.get(&processor.declared_type_id())?;
+    let arc_any = processor.get_declared_inner_arc_any()?;
     regs.iter().find_map(|reg| (reg.accessor)(arc_any.clone()))
 }
 

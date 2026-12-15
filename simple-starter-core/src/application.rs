@@ -1,4 +1,5 @@
 use crate::loaders::config_loader::global_config_load;
+use crate::model::component::DefinitionTransformerRegistry;
 use crate::model::context::global_context::{clear_config_snapshot, install_config_snapshot};
 use crate::model::context::{AppContext, TaskSpawnsFactory};
 use crate::model::plugin::Plugin;
@@ -1008,8 +1009,8 @@ impl Application {
     ///
     /// 启动方法（引导阶段），按序执行：
     /// 1. 插件拓扑排序（依赖先于依赖者）
-    /// 2. 插件 assemble：组件加载前装配扩展注册表
-    /// 3. 组件加载：注册 → 建图拓扑排序后按序创建 → 统一初始化
+    /// 2. 插件 assemble：组件加载前装配扩展注册表（同时注册定义转换器）
+    /// 3. 组件加载：定义收集与变换 → 注册 → 建图拓扑排序后按序创建 → 统一初始化
     /// 4. 插件 components_ready：获取组件、注入协作结构
     /// 5. 插件 finalize：消费注册表、构建并启动服务
     /// 6. 启动钩子（接收应用上下文）
@@ -1034,6 +1035,12 @@ impl Application {
         // 仅装配任务自身可读未定型数据，外部并发读（含 spawn 的同线程任务）
         // 被运行时拒绝（返回 None）；读闸门随 poll 段自动开关
         let result = rt.block_on(AssemblyTask::new(async move {
+            // 核心作为默认提供方：装配期开始前预置空的定义转换器注册表，插件在 assemble 中注册转换器
+            let _ = app
+                .context
+                .extensions_mut()
+                .insert(DefinitionTransformerRegistry::default());
+
             // 3. 插件 assemble（装配期：只授予扩展存储，装配扩展注册表）
             for plugin in plugins.iter_mut() {
                 let extensions = app.context.extensions_mut();
@@ -1055,11 +1062,17 @@ impl Application {
 
             // 4. 组件加载 (Inventory 模式)：容器加载组件并完成全部生命周期阶段
             if has_inventory_components {
+                // 装配期已结束：取走注册表即关闭注册窗口，后续阶段再注册会显式失败
+                let transformers = app
+                    .context
+                    .extensions_mut()
+                    .remove::<DefinitionTransformerRegistry>()
+                    .expect("core pre-installed DefinitionTransformerRegistry before assemble");
                 let config = app.context.config();
                 if let Err(e) = app
                     .context
                     .container()
-                    .load(config, enable_global_snapshot)
+                    .load(config, enable_global_snapshot, transformers)
                     .await
                 {
                     return Err(anyhow!("Component repository load failed: {:?}", e));

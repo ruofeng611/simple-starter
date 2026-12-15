@@ -10,7 +10,7 @@ English | [简体中文](README.zh-CN.md)
 
 `simple-starter-macro` provides every **procedural macro** of the simple-starter framework. It expands declarative annotations into the low-level code for component registration, dependency injection, lifecycle callback registration, route mounting and security resource collection.
 
-> **Note**: this crate is a pure procedural macro crate; users **never need to depend on it directly**. The core macros are re-exported by `simple-starter-core`, the scheduled job macros by `simple-starter-schedule`, the Web macros by `simple-starter-web` and the security macros by `simple-starter-security`. A direct dependency is only useful when you write a plugin module that needs macros from several modules at once.
+> **Note**: this crate is a pure procedural macro crate; users **never need to depend on it directly**. The core macros are re-exported by `simple-starter-core`, the AOP macros by `simple-starter-aop`, the scheduled job macros by `simple-starter-schedule`, the Web macros by `simple-starter-web` and the security macros by `simple-starter-security`. A direct dependency is only useful when you write a plugin module that needs macros from several modules at once.
 
 ## I. How it works
 
@@ -31,6 +31,7 @@ struct UserService { /* ... */ }
 // Build the metadata: dependency list + constructor closure + lifecycle closures
 ::simple_starter_core::submit! {
     ::simple_starter_core::ComponentProcessorFactory {
+        type_id: ::std::any::TypeId::of::<UserService>(),
         dependencies: &[],
         trait_dependencies: &[],
         type_dependencies: &[],
@@ -48,11 +49,11 @@ struct UserService { /* ... */ }
 }
 ```
 
-At startup the application walks every `ComponentProcessorFactory` collected by inventory and performs registration, condition filtering, topological sort and creation.
+At startup the application walks every `ComponentProcessorFactory` collected by inventory and performs registration, condition filtering, topological sort and creation. `type_id` is the declared type produced by the factory (`TypeId::of::<T>()`), used for definition metadata, aspect target matching and install-time consistency validation; once an aspect proxy wraps the component, the runtime instance type may differ from the declared type.
 
 ### 2. Referencing the runtime through absolute paths
 
-Expanded code references the runtime and sibling modules through **absolute paths** (`::simple_starter_core::...`, `::simple_starter_web::...`, `::simple_starter_security::...`). Independent of the user's `use` imports, the expansion resolves correctly in any namespace.
+Expanded code references the runtime and sibling modules through **absolute paths** (`::simple_starter_core::...`, `::simple_starter_aop::...`, `::simple_starter_web::...`, `::simple_starter_security::...`). Independent of the user's `use` imports, the expansion resolves correctly in any namespace.
 
 ### 3. Conditional lazy closures
 
@@ -228,6 +229,29 @@ struct LoginListener;
 #[async_trait::async_trait]
 impl EventListener<UserLoginEvent> for LoginListener {
     async fn on_event(&self, event: &UserLoginEvent) -> anyhow::Result<()> { Ok(()) }
+}
+```
+
+### AOP macros (re-exported by simple-starter-aop)
+
+| Macro | Purpose | Details |
+|---|---|---|
+| `#[aspect]` | Applied to `impl Trait for Type` to generate a method-level aspect proxy; `mode = "typed"` (default) uses `Around`, `mode = "simple"` uses `SimpleAspect`; `advice = [...]` declares global advice | [aop README](../simple-starter-aop/README.md) |
+| `#[advise]` | Method-level advice marker; only effective inside the outer `#[aspect]` and adds advice for that method | [aop README](../simple-starter-aop/README.md) |
+
+```rust
+use simple_starter_aop::{Around, MethodContext, aspect};
+
+#[component]
+pub struct GreeterImpl;
+
+#[aspect(advice = [AuditAspect])]
+#[async_trait]
+impl Greeter for GreeterImpl {
+    #[advise(LogAspect)]
+    async fn greet(&self, name: String) -> anyhow::Result<String> {
+        Ok(format!("Hello, {name}"))
+    }
 }
 ```
 

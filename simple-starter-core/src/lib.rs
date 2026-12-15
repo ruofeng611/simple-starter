@@ -14,6 +14,7 @@
 //! - **Unified configuration**: Layered configuration through TOML files. Automatically merges the default configuration, plugin default configuration, the user main configuration (`application.toml`), and the environment profile configuration (`application-dev.toml`).
 //! - **Plugin system**: Defines the `Plugin` trait and supports modular extension of application features. The framework automatically handles inter-plugin dependencies (topological sort) and initialization order.
 //! - **Component model**: Automatic registration based on the `inventory` macro. Supports component dependency injection, lifecycle management (create -> initialize -> destroy), and dependency-based startup ordering.
+//! - **Definition extension**: Plugins register `DefinitionTransformer`s during `assemble` to add, remove or replace component definitions before condition filtering and creation.
 //! - **Runtime management**: Wraps the Tokio runtime and automatically chooses a single-threaded or multi-threaded runtime according to configuration. Supports CLI mode and GUI mode where the main loop takes over the main thread.
 //! - **Logging system**: Integrates the `tracing` ecosystem, supports console output and rotating file logs, and is flexibly configurable.
 //!
@@ -43,6 +44,7 @@
 //! - **统一配置**: 通过 TOML 文件进行分层配置。支持默认配置、插件默认配置、用户主配置 (`application.toml`) 以及环境 Profile 配置 (`application-dev.toml`) 的自动合并。
 //! - **插件系统**: 定义 `Plugin` trait，支持模块化扩展应用功能。框架会自动处理插件间的依赖关系（拓扑排序）和初始化顺序。
 //! - **组件模型**: 基于 `inventory` 宏实现自动注册。支持组件的依赖注入、生命周期管理（创建 -> 初始化 -> 销毁）和基于依赖关系的启动顺序控制。
+//! - **定义扩展**: 插件在 `assemble` 阶段注册 `DefinitionTransformer`，在条件过滤与创建前新增、移除或替换组件定义。
 //! - **运行时管理**: 封装 Tokio 运行时，根据配置自动选择单线程或多线程运行时。支持 CLI 模式和接管主线程的 GUI 模式。
 //! - **日志系统**: 集成 `tracing` 生态，支持控制台输出和文件轮转日志，配置灵活。
 //!
@@ -135,6 +137,7 @@ pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 // 1. 基础依赖重导出
 pub use anyhow; // 用于统一的 Result<T, anyhow::Error> 错误处理
+pub use async_trait::async_trait; // 异步 trait 宏（切面宏展开与用户 trait 共用）
 pub use inventory::submit; // 用于 submit! 宏进行组件/路由注册（全部宏展开代码统一经此路径）
 pub use toml; // 配置值类型（宏展开代码与用户配置访问使用）
 pub use tracing; // 用于日志记录 (info!, error!, debug! 等)
@@ -182,3 +185,10 @@ pub use utils::core_util::TomlConfigError; // 配置读取错误
 pub use event::app_event::{AppEvent, EventAdapterFn, EventListenerRegistration}; // 事件标记 trait 与监听器注册（宏生成使用）
 pub use event::event_listener::{AnyEventListener, EventListener, TypedListenerAdapter}; // 监听器与适配器
 pub use event::event_publisher::{EventPublisher, EventPublisherExt}; // 发布器 trait 与类型化便捷扩展
+
+// 11. 组件定义扩展（插件装配期注册定义转换器，加载前塑形组件定义）
+pub use model::component::ComponentProcessor; // 组件处理器 trait（代理/扩展插件实现）
+pub use model::component::{
+    ComponentConstructor, ComponentDefinition, DefinitionSet, DefinitionTransformer,
+    DefinitionTransformerRegistry,
+}; // 组件定义、定义集、转换器及装配期注册表

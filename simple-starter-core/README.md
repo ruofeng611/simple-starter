@@ -8,7 +8,7 @@ English | [简体中文](README.zh-CN.md)
 > - Trait injection reconstructs `Arc<dyn Trait>` by recording the vtable and data pointer at the moment of trait object coercion, and it therefore relies on the current Rust fat-pointer layout. That layout is neither a language guarantee nor a stable ABI; run the test suite before upgrading the compiler.
 > - A reconstructed vtable is valid only within the current process and must never be persisted or passed across processes.
 
-`simple-starter-core` is the **runtime core** of the simple-starter framework: it provides configuration management, the component model, dependency injection, the plugin system, the event system and lifecycle management. Plugins such as web / security and user applications are all built on top of it.
+`simple-starter-core` is the **runtime core** of the simple-starter framework: it provides configuration management, the component model, assembly-phase definition transformation, dependency injection, the plugin system, the event system and lifecycle management. Plugins such as web / security and user applications are all built on top of it.
 
 ## I. Basic Principles
 
@@ -58,7 +58,7 @@ plugin sorting → assemble (assembly phase) → component loading → component
 
 | Phase | Timing | Responsibility |
 |---|---|---|
-| `assemble` | Before component loading | Puts the extension registry into extension storage (`Extensions`, the only collaboration surface in this phase) so other plugins can register extensions |
+| `assemble` | Before component loading | Puts the extension registry into extension storage (`Extensions`, the only collaboration surface in this phase) so other plugins can register extensions; definition transformers are registered here as well |
 | `components_ready` | After every component has been created + initialized | Fetches collaboration-interface instances from the component container and builds plugin collaboration structures (e.g. middleware state) |
 | `finalize` | After all plugins are ready | Consumes the extension registry, builds and starts services |
 
@@ -69,6 +69,27 @@ Configuration is merged from lowest to highest priority: **hard-coded defaults �
 ### 6. Conditional registration
 
 `#[component(condition = ...)]` / `#[provider(condition = ...)]` support evaluation at registration time: components whose condition does not hold step aside automatically. This is the core mechanism behind "a plugin provides the default implementation and the user overrides it"; see `ComponentCondition` below.
+
+### 7. Definition transformation (assembly-phase component generation)
+
+Component definitions are not frozen after `inventory` collection. `Application` pre-installs an empty `DefinitionTransformerRegistry` into `Extensions` before plugins assemble, plugins register their `DefinitionTransformer`s in `assemble`, and the registry is taken out of `Extensions` before loading, so the registration window closes when assembly ends. The loading order is:
+
+```text
+inventory collection → transformer application (stable sort by `order`) → name uniqueness check +
+install → condition filtering → index building → topological create + init
+```
+
+A transformer receives the mutable `DefinitionSet` and the merged global configuration. Each `ComponentDefinition` carries a name, the declared type (`component_type_id`; build with `ComponentDefinition::new::<T>` or `new_with_type_id`), name/trait/type dependencies, an optional condition and a constructor factory (`Arc<dyn Fn() -> Box<dyn ComponentProcessor>>`, so generated definitions can capture per-instance data). Typical uses:
+
+- generate one component (or a component group) per configuration entry, e.g. one pool/repo pair per datasource;
+- remove definitions that `ComponentCondition` cannot express (foreign definitions from other crates, config-shape rules, batch removal);
+- remove and re-add a definition under the same name to swap its implementation while consumers keep their injection points (mock / override scenarios).
+
+Duplicate names are rejected at install; dynamically generated definitions cannot declare a `primary` instance; a generated component participates in trait injection only when its concrete type has an `#[injectable]` impl. Removing a definition that others depend on by name fails the graph build, so prefer same-name replacement. See the `multi-datasource` plugin in `test-practice` for a complete example.
+
+### 8. Method-level AOP
+
+Method-level AOP is provided by the separate `simple-starter-aop` crate (see [its README](../simple-starter-aop/README.md)); core only keeps the generic definition-transformation and component-metadata extension points it builds on.
 
 ## II. Exported User-Facing Components and API
 
@@ -285,6 +306,25 @@ impl LoginService {
 - Dispatch: listeners are bucketed by the event's concrete `type_id`; a failing listener is only logged and does not interrupt the broadcast
 - Lifecycle alignment: the listener index is collected into a strong-reference snapshot during the container-ready batch (`after_all_ready`) and frozen (lock-free dispatch during the run period); it is cleared in the pre-destruction batch (`before_destroy`). Strong references remove the upgrade cost during dispatch, and clearing in `before_destroy` breaks reference cycles: listeners commonly inject `Arc<dyn EventPublisher>` (a strong reference to the publisher), so if the publisher also holds strong references to listeners the two hold each other in a cycle, no component can ever be released, and the `Arc` count cannot reach 1 at destruction, which fails. Only after the index is cleared and the listeners' strong references are dropped can each component's `Arc` count reach 1 in the destruction loop
 
+### 8. Definition transformation types
+
+The types below back the assembly-phase transformation described in I.7:
+
+| Type | Role |
+|---|---|
+| `ComponentDefinition` | One component definition: `name`, `component_type_id`, `dependencies` (names), `trait_dependencies`, `type_dependencies`, `condition`, `constructor: ComponentConstructor`; `new::<T>` builds a definition for a concrete type and `new_with_type_id` takes an explicit declared type |
+| `DefinitionSet` | Mutable definition collection handed to transformers: `add` / `remove` / `get` / `get_mut` / `iter` / `len` |
+| `DefinitionTransformer` | `name()` + `order()` + `apply(&mut DefinitionSet, &Value)`; transformers apply in ascending `order` (stable sort) |
+| `DefinitionTransformerRegistry` | Collected in `Extensions` during `assemble`; `register` rejects duplicate transformer names |
+| `ComponentProcessor` | Processor contract: `type_id()` is the runtime instance type; a wrapping processor reports the declared original type and instance through `declared_type_id()` / `get_declared_inner_arc_any()` (defaulting to `type_id()` / `get_inner_arc_any()`), which install validation, declared-type lifecycle callbacks and condition snapshots rely on |
+
+```rust
+extensions
+    .get_mut::<DefinitionTransformerRegistry>()
+    .expect("pre-installed by core before assemble")
+    .register(Box::new(MyTransformer))?;
+```
+
 ## III. Combined Usage Example
 
 The following example ties together configuration, components, trait injection and a startup hook:
@@ -352,6 +392,7 @@ fn main() {
 | **Extension context (Extensions)** | AnyMap-style typed key/value storage | Access it directly through the `assemble` parameter during assembly; in the other phases use `AppContext::insert_extension` / `get_extension_mut` to pass collaboration registries between plugins |
 | **Component extension (trait object injection)** | `Injectable` + `#[injectable]` + conditional registration | Define a trait interface (extending `Injectable`), have the plugin provide a default implementation (registered with `on_missing_trait`), and a user implementation registered by the user overrides it automatically |
 | **Conditional registration** | `ComponentCondition::Custom` | A custom `fn(&ConditionContext) -> bool`, evaluated at registration time |
+| **Definition transformation (assembly-phase components)** | `DefinitionTransformer` + `DefinitionTransformerRegistry` (pre-installed by core in `Extensions`) | Register transformers in `assemble`; generate / remove / replace `ComponentDefinition`s from configuration before creation |
 | **Event system** | `AppEvent` + `#[event_listener]` + `EventPublisher` | Define the event type, implement listener components, inject the publisher; registering your own `EventPublisher` implementation automatically replaces the default one |
 | **Tokio runtime** | `set_tokio_runtime_factory` | Customize runtime construction (e.g. set global thread-pool parameters) |
 | **Log layers** | `add_log_layer_factory` | Append a custom tracing layer (e.g. OpenTelemetry export) |
@@ -416,8 +457,9 @@ graph TD
         PluginAssemble --> CheckComps{Any components?}
 
         subgraph S_Components ["component loading flow"]
-            CheckComps -- Yes --> CompLoad[Load the component registry]
-            CompLoad --> CompReg[Register and check name uniqueness]
+            CheckComps -- Yes --> CompLoad[Collect component definitions]
+            CompLoad --> CompTransform[Apply definition transformers]
+            CompTransform --> CompReg[Register and check name uniqueness]
             CompReg --> CompCond[Evaluate conditions and filter]
             CompCond --> CompTopo[Compute the dependency topological order]
             CompTopo --> CompCycle{Cyclic dependency detected?}

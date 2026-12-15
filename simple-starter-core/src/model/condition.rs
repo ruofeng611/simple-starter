@@ -4,10 +4,10 @@
 //! during the **registration phase** (aligned with the semantics of Spring `@Conditional` at the
 //! bean definition phase), and the evaluation result is independent of the component creation order.
 //!
-//! Flow: all inventory factories are registered (including lazy condition constructors) → the
-//! condition filtering step of the component loader evaluates the conditions against a
-//! full-registration snapshot in a single round → components that do not qualify are removed from
-//! the repository uniformly.
+//! Flow: all component definitions (inventory factories shaped by definition transformers) are
+//! installed → the condition filtering step of the component loader evaluates the conditions
+//! against a full-registration snapshot in a single round → components that do not qualify are
+//! removed from the repository uniformly.
 //!
 //! ---
 //!
@@ -16,8 +16,8 @@
 //! 提供组件"条件注册"支持：条件在**注册期**统一评估（对齐 Spring bean
 //! definition 期 `@Conditional` 语义），评估结果与组件创建顺序无关。
 //!
-//! 流程：inventory 工厂全量登记（含惰性条件构造函数）→ 组件加载器的
-//! 条件过滤步骤求值条件并构建注册全量快照单轮评估 → 不满足者从仓库统一移除。
+//! 流程：全部组件定义（inventory 工厂经定义转换器塑形）安装后 → 组件加载器的
+//! 条件过滤步骤基于注册全量快照单轮评估 → 不满足者从仓库统一移除。
 
 use crate::model::component::ComponentContainer;
 use crate::utils::core_util::get_config_value_by_path;
@@ -178,11 +178,18 @@ pub struct ConditionContext {
     ///
     /// 全量已注册组件名快照
     registered_names: HashSet<String>,
-    /// Registered concrete type -> list of instance names
+    /// Registered type -> list of instance names
+    ///
+    /// Contains both the runtime instance type (the proxy type after an aspect wraps the component)
+    /// and the declared type (the original component type), so declared-type conditions
+    /// (`on_missing_type::<T>`) and instance-based trait checks both see the registration.
     ///
     /// ---
     ///
-    /// 已注册具体类型 → 实例名列表
+    /// 已注册类型 → 实例名列表
+    ///
+    /// 同时登记运行期实例类型（切面包装后为代理类型）与声明类型（原组件类型），
+    /// 使按声明类型的条件（`on_missing_type::<T>`）与按实例的 trait 判断都能看到该注册。
     type_instance_index: HashMap<TypeId, Vec<String>>,
     /// trait -> list of registered implementing types (all inventory registrations, intersected
     /// with registered components)
@@ -205,13 +212,23 @@ impl ConditionContext {
     ///
     /// 仅在组件加载的注册期调用（组件创建前，单线程启动阶段），无锁竞争风险。
     pub(crate) fn snapshot(container: &ComponentContainer) -> Self {
-        // 仓库全量快照（与创建阶段索引共用同一构建工具；此处为过滤前全量语义）
-        let (registered_names, type_instance_index) = build_component_indexes(
-            container
-                .repository
-                .get()
-                .expect("repository must be initialized during registration"),
-        );
+        let repository = container
+            .repository
+            .get()
+            .expect("repository must be initialized during registration");
+
+        // 实例类型 → 实例名（建图与 trait 判断使用）
+        let (registered_names, mut type_instance_index) = build_component_indexes(repository);
+
+        // 声明类型 → 实例名：切面代理后实例类型是代理 P，条件判断仍需看到原类型 T
+        for (name, processor) in repository.iter() {
+            let declared_type_id = processor.declared_type_id();
+            let names = type_instance_index.entry(declared_type_id).or_default();
+            if !names.iter().any(|existing| existing == name) {
+                names.push(name.clone());
+            }
+        }
+
         // trait → 已注册实现类型列表（与建图 trait 展开共用同一索引构建工具）
         let registered_trait_impls = build_trait_impl_index();
 
@@ -231,11 +248,11 @@ impl ConditionContext {
         self.registered_names.contains(name)
     }
 
-    /// Returns whether the given concrete type is registered (for custom condition queries)
+    /// Returns whether the given type is registered (declared or runtime instance type)
     ///
     /// ---
     ///
-    /// 指定具体类型是否已注册（自定义条件查询用）
+    /// 指定类型是否已注册（声明类型或运行期实例类型）
     pub fn has_type(&self, type_id: &TypeId) -> bool {
         self.type_instance_index.contains_key(type_id)
     }

@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Runtime core for simple-starter: component model, dependency injection, plugin system, layered configuration and event system | simple-starter 运行时核心：组件模型、依赖注入、插件系统、分层配置与事件系统"
+description = "Runtime core for simple-starter: component model, definition transformation, dependency injection, plugin system, layered configuration and event system | simple-starter 运行时核心：组件模型、定义变换、依赖注入、插件系统、分层配置与事件系统"
 keywords = ["dependency-injection", "ioc", "framework", "plugin", "lifecycle"]
 categories = ["development-tools", "asynchronous", "config"]
 

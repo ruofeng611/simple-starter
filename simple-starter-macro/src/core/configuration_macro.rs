@@ -59,6 +59,7 @@ pub(crate) fn configuration_macro(args: TokenStream, input: TokenStream) -> Toke
     let inventory_impl = quote! {
         ::simple_starter_core::submit! {
             ::simple_starter_core::ComponentProcessorFactory {
+                type_id: ::std::any::TypeId::of::<#struct_name>(),
                 // 配置对象不需要依赖注入其他组件，所以依赖列表为空
                 dependencies: &[],
                 trait_dependencies: &[],

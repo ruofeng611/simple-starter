@@ -233,6 +233,7 @@ fn component_on_struct(args: TokenStream, input: TokenStream) -> TokenStream {
     let inventory_impl = quote! {
         ::simple_starter_core::submit! {
             ::simple_starter_core::ComponentProcessorFactory {
+                type_id: ::std::any::TypeId::of::<#struct_name>(),
                 dependencies: &[#(#dependencies_names),*],
                 trait_dependencies: &[#(#trait_dependency_type_ids),*],
                 type_dependencies: &[#(#type_dependency_type_ids),*],

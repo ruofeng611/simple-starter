@@ -8,7 +8,7 @@
 > - trait 注入通过在 trait object coercion 时记录 vtable 与数据指针来还原 `Arc<dyn Trait>`，依赖当前 Rust 的胖指针布局。该布局不是语言标准承诺，也不是稳定 ABI，升级编译器前请先运行测试。
 > - 还原出的 vtable 仅在当前进程内有效，禁止持久化或跨进程传递。
 
-`simple-starter-core` 是 simple-starter 框架的**运行时核心**：提供配置管理、组件模型、依赖注入、插件系统、事件系统与生命周期管理。web / security 等插件与用户应用都构建在它之上。
+`simple-starter-core` 是 simple-starter 框架的**运行时核心**：提供配置管理、组件模型、装配期定义变换、依赖注入、插件系统、事件系统与生命周期管理。web / security 等插件与用户应用都构建在它之上。
 
 ## 一、基本原理
 
@@ -58,7 +58,7 @@
 
 | 周期 | 时机 | 职责 |
 |---|---|---|
-| `assemble` | 组件加载前 | 将扩展注册表放入扩展存储（`Extensions`，本阶段唯一协作面），供其他插件注册扩展 |
+| `assemble` | 组件加载前 | 将扩展注册表放入扩展存储（`Extensions`，本阶段唯一协作面），供其他插件注册扩展；定义转换器也在本阶段注册 |
 | `components_ready` | 组件全部 create + init 后 | 从组件仓库获取协作接口实例，构建插件协作结构（如中间件状态） |
 | `finalize` | 所有插件就绪后 | 消费扩展注册表、构建并启动服务 |
 
@@ -69,6 +69,26 @@
 ### 6. 条件注册
 
 `#[component(condition = ...)]` / `#[provider(condition = ...)]` 支持注册期条件评估：条件不满足的组件自动退位。这是"插件提供默认实现、用户覆盖"的核心机制，详见下文 `ComponentCondition`。
+
+### 7. 定义变换（装配期生成组件）
+
+组件定义在 `inventory` 收集后并非不可变：`Application` 在插件 `assemble` 之前向 `Extensions` 预置一个空的 `DefinitionTransformerRegistry`，插件在 `assemble` 中注册 `DefinitionTransformer`，加载器在组件加载前把注册表从 `Extensions` 取走，装配结束即关闭注册窗口。加载顺序为：
+
+```text
+inventory 收集 → 应用转换器（按 `order` 稳定排序）→ 名称唯一性校验 + 安装 → 条件过滤 → 索引构建 → 拓扑创建 + init
+```
+
+转换器拿到可变的 `DefinitionSet` 与合并后的全局配置。每个 `ComponentDefinition` 包含名称、声明类型（`component_type_id`，可用 `ComponentDefinition::new::<T>` 或 `new_with_type_id` 构造）、名称/trait/类型三类依赖、可选条件与构造器工厂（`Arc<dyn Fn() -> Box<dyn ComponentProcessor>>`，因此生成的动态定义可以捕获每实例数据）。典型用途：
+
+- 按配置条目生成一个组件或一组组件，例如每个数据源一对 pool/repo；
+- 移除 `ComponentCondition` 表达不了的组件（其他 crate 的定义、配置形态判断、批量移除）；
+- 移除后以同名重新加入，实现"换实现但消费方注入点不变"（mock / 覆盖场景）。
+
+重名在安装阶段被拒绝；动态生成的定义不能声明 `primary`；生成组件的具体类型必须带 `#[injectable]` 实现才能参与 trait 注入。按名删除仍被其他组件依赖的定义会建图失败，替换场景应优先使用同名替换。完整示例见 `test-practice` 中的 `multi-datasource` 插件。
+
+### 8. 方法级 AOP
+
+方法级 AOP 由独立的 `simple-starter-aop` crate 提供（见[其 README](../simple-starter-aop/README.zh-CN.md)）；core 只保留它所依赖的通用定义变换与组件元数据扩展点。
 
 ## 二、导出的用户可用组件与 API
 
@@ -283,6 +303,25 @@ impl LoginService {
 - 分派：按事件具体类型 `type_id` 分桶，监听器失败仅记日志，不中断广播
 - 生命周期对齐：监听器索引在容器就绪批次（`after_all_ready`）收集为强引用快照并冻结（运行期零锁分派）；销毁前批次（`before_destroy`）清空。强引用免去分派时的升级开销，`before_destroy` 清空负责断环：监听器常注入 `Arc<dyn EventPublisher>`（对发布器持强引用），若发布器再强引用监听器则两者互持形成引用环，组件永远无法释放，销毁时 `Arc` 计数无法归 1 而失败。清空索引释放监听器强引用后，销毁循环中各组件的 `Arc` 计数才能归 1
 
+### 8. 组件定义变换类型
+
+以下类型支撑"一、7"中的装配期定义变换：
+
+| 类型 | 职责 |
+|---|---|
+| `ComponentDefinition` | 单个组件定义：`name`、`component_type_id`、`dependencies`（名称）、`trait_dependencies`、`type_dependencies`、`condition`、`constructor: ComponentConstructor`；`new::<T>` 以具体类型生成定义，`new_with_type_id` 支持显式声明类型 |
+| `DefinitionSet` | 传给转换器的可变定义集合：`add` / `remove` / `get` / `get_mut` / `iter` / `len` |
+| `DefinitionTransformer` | `name()` + `order()` + `apply(&mut DefinitionSet, &Value)`；按 `order` 升序稳定应用 |
+| `DefinitionTransformerRegistry` | 在 `assemble` 期间收集于 `Extensions`；`register` 拒绝重名转换器 |
+| `ComponentProcessor` | 处理器契约：`type_id()` 为运行期实例类型；包装型处理器通过 `declared_type_id()` / `get_declared_inner_arc_any()` 返回定义声明的原类型与原实例（默认同 `type_id()` / `get_inner_arc_any()`），供安装校验、按声明类型的生命周期回调与条件快照使用 |
+
+```rust
+extensions
+    .get_mut::<DefinitionTransformerRegistry>()
+    .expect("核心在 assemble 前已预置")
+    .register(Box::new(MyTransformer))?;
+```
+
 ## 三、组合使用示例
 
 以下示例串联配置、组件、trait 注入与启动钩子：
@@ -350,6 +389,7 @@ fn main() {
 | **扩展上下文（Extensions）** | AnyMap 类型键存取 | 装配期经 `assemble` 参数直接存取；其余阶段经 `AppContext::insert_extension` / `get_extension_mut`，插件间传递协作注册表 |
 | **组件扩展（trait 对象注入）** | `Injectable` + `#[injectable]` + 条件注册 | 定义 trait 接口（继承 `Injectable`），插件提供默认实现（`on_missing_trait` 条件注册），用户注册自己的实现自动覆盖 |
 | **条件注册** | `ComponentCondition::Custom` | 自定义 `fn(&ConditionContext) -> bool`，注册期评估 |
+| **组件定义变换（装配期生成组件）** | `DefinitionTransformer` + `DefinitionTransformerRegistry`（核心在 `Extensions` 中预置） | 在 `assemble` 注册转换器；创建前按配置生成 / 移除 / 替换 `ComponentDefinition` |
 | **事件系统** | `AppEvent` + `#[event_listener]` + `EventPublisher` | 定义事件类型、实现监听器组件、注入发布器；注册自己的 `EventPublisher` 实现即自动替换默认实现 |
 | **Tokio 运行时** | `set_tokio_runtime_factory` | 自定义运行时构建（如设置全局线程池参数） |
 | **日志层** | `add_log_layer_factory` | 追加自定义 tracing layer（如 OpenTelemetry 导出） |
@@ -414,8 +454,9 @@ graph TD
         PluginAssemble --> CheckComps{是否存在组件?}
 
         subgraph S_Components ["组件加载流程"]
-            CheckComps -- 是 --> CompLoad[加载组件仓库]
-            CompLoad --> CompReg[注册并检查名称唯一性]
+            CheckComps -- 是 --> CompLoad[收集组件定义]
+            CompLoad --> CompTransform[应用定义转换器]
+            CompTransform --> CompReg[注册并检查名称唯一性]
             CompReg --> CompCond[条件评估与过滤]
             CompCond --> CompTopo[计算依赖拓扑顺序]
             CompTopo --> CompCycle{检测到循环依赖?}

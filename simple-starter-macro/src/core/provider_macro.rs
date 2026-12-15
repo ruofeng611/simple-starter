@@ -207,6 +207,7 @@ pub(crate) fn provider_macro(args: TokenStream, input: TokenStream) -> TokenStre
     let inventory_impl = quote! {
         ::simple_starter_core::submit! {
             ::simple_starter_core::ComponentProcessorFactory {
+                type_id: ::std::any::TypeId::of::<#component_type>(),
                 dependencies: &[#(#dependencies_names),*],
                 trait_dependencies: &[#(#trait_dependency_type_ids),*],
                 type_dependencies: &[#(#type_dependency_type_ids),*],

@@ -1,0 +1,19 @@
+[package]
+name = "simple-starter-aop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Method-level AOP plugin for simple-starter: typed aspects with argument/result access and lightweight before/after aspects | simple-starter 方法级 AOP 插件：可访问参数与返回值的强类型切面与轻量 before/after 切面"
+keywords = ["aop", "aspect", "proxy", "plugin", "di"]
+categories = ["development-tools", "asynchronous"]
+
+[dependencies]
+simple-starter-core = { workspace = true }
+simple-starter-macro = { workspace = true }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+inventory = { workspace = true }
+tracing = { workspace = true }

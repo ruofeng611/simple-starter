@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Procedural macros for simple-starter: component registration, dependency injection, routing, security and scheduling annotations | simple-starter 过程宏集合：组件注册、依赖注入、路由、安全与定时任务注解"
+description = "Procedural macros for simple-starter: component registration, dependency injection, AOP, routing, security and scheduling annotations | simple-starter 过程宏集合：组件注册、依赖注入、AOP、路由、安全与定时任务注解"
 keywords = ["procedural-macros", "macros", "framework", "di"]
 categories = ["development-tools", "development-tools::procedural-macro-helpers"]
 

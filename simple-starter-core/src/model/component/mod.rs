@@ -44,9 +44,14 @@
 //! 全局配置不在容器中（由 `Application` 持有，经 `AppContext` 与 create 回调分发），
 //! 配置查询函数见 `utils::core_util`。
 
+mod definition;
 pub(crate) mod lifecycle;
 mod loader;
 
+pub use definition::{
+    ComponentConstructor, ComponentDefinition, DefinitionSet, DefinitionTransformer,
+    DefinitionTransformerRegistry,
+};
 pub use lifecycle::{ComponentLifecycle, LifecycleAccessorFn, LifecycleRegistration};
 
 use crate::BoxFuture;
@@ -288,6 +293,37 @@ pub trait ComponentProcessor: Any + Send + Sync {
     /// 类型信息由实例本身派生（而非注册元数据），是组件类型的单一事实来源，
     /// 供 trait 依赖展开与按类型查询使用。
     fn type_id(&self) -> TypeId;
+
+    /// Declared type of the component (the type named by the definition)
+    ///
+    /// Defaults to [`type_id`](Self::type_id). A proxy processor reports the wrapped original type
+    /// here, so declared-type lookups (lifecycle registrations, condition snapshots, install
+    /// validation) still match while runtime instance indexes keep using the proxy type.
+    ///
+    /// ---
+    ///
+    /// 组件的声明类型（定义中声明的类型）
+    ///
+    /// 默认等于 [`type_id`](Self::type_id)。代理处理器在这里返回被包装的原类型，
+    /// 使按声明类型进行的查找（生命周期注册、条件快照、安装校验）仍能命中，而运行期实例索引继续使用代理类型。
+    fn declared_type_id(&self) -> TypeId {
+        ComponentProcessor::type_id(self)
+    }
+
+    /// Type-erased reference of the declared instance
+    ///
+    /// Defaults to [`get_inner_arc_any`](Self::get_inner_arc_any). A proxy processor returns the
+    /// original instance (not the proxy), so declared-type accessors still downcast successfully.
+    ///
+    /// ---
+    ///
+    /// 声明类型实例的类型擦除引用
+    ///
+    /// 默认等于 [`get_inner_arc_any`](Self::get_inner_arc_any)。代理处理器返回原实例
+    /// （而不是代理），使按声明类型的 accessor 仍能成功下转。
+    fn get_declared_inner_arc_any(&self) -> Option<Arc<dyn Any + Send + Sync>> {
+        self.get_inner_arc_any()
+    }
 }
 
 /// Super-trait of all injectable traits
@@ -374,6 +410,19 @@ unsafe impl Sync for TraitObjectEntry {}
 /// 构造器返回 `Box<dyn ComponentProcessor>`（内部为 `ComponentWrapper<T>`）。
 pub struct ComponentProcessorFactory {
     pub dependencies: &'static [&'static str],
+    /// Concrete type produced by this factory (`TypeId::of::<T>()`)
+    ///
+    /// Used before any processor is constructed (definition metadata, aspect target lookup, install
+    /// validation). It describes the declared type, which differs from the runtime instance type
+    /// once an aspect proxy wraps the component.
+    ///
+    /// ---
+    ///
+    /// 该工厂产出的具体类型（`TypeId::of::<T>()`）
+    ///
+    /// 在构造处理器之前使用（定义元数据、切面目标反查、安装校验）。它描述声明类型；
+    /// 组件被切面代理包装后，运行期实例类型会与之不同。
+    pub type_id: TypeId,
     /// Trait dependencies: stores `TypeId::of::<dyn Trait>()` directly (a const fn evaluated
     /// directly in static initialization). Used by the topological sort to look up trait
     /// implementations directly by TypeId, without going through strings.

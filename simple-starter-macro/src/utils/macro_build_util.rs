@@ -1,7 +1,9 @@
-use quote::ToTokens;
+use quote::{ToTokens, quote};
 use syn::parse::ParseStream;
+use syn::spanned::Spanned;
 use syn::{
-    Attribute, GenericArgument, Ident, LitStr, Meta, PathArguments, Token, Type, TypeTraitObject,
+    Attribute, FnArg, GenericArgument, GenericParam, Ident, LitStr, Meta, Pat, PathArguments,
+    ReturnType, Signature, Token, Type, TypeTraitObject,
 };
 
 /// Extracts the "short type name" (the last segment of the path) from a type AST.
@@ -298,4 +300,100 @@ pub(crate) fn get_result_inner_type(ty: &Type) -> Option<&Type> {
 /// 两者都应被同一判定覆盖。
 pub(crate) fn is_unit_type(ty: &Type) -> bool {
     matches!(ty, Type::Tuple(tuple) if tuple.elems.is_empty())
+}
+
+/// Checks whether an attribute path's last segment equals the given name.
+pub(crate) fn attr_path_ends_with(attr: &Attribute, name: &str) -> bool {
+    attr.path()
+        .segments
+        .last()
+        .is_some_and(|segment| segment.ident == name)
+}
+
+/// Extracts the last path segment ident; rejects generic arguments.
+pub(crate) fn get_last_path_ident(path: &syn::Path) -> syn::Result<Ident> {
+    let segment = path
+        .segments
+        .last()
+        .ok_or_else(|| syn::Error::new(path.span(), "expected a named type or trait"))?;
+    if !matches!(segment.arguments, PathArguments::None) {
+        return Err(syn::Error::new(
+            segment.arguments.span(),
+            "generic traits or types are not supported here",
+        ));
+    }
+    Ok(segment.ident.clone())
+}
+
+/// Extracts the last path segment ident from a type; rejects non-path types.
+pub(crate) fn get_type_last_ident(ty: &Type) -> syn::Result<Ident> {
+    match ty {
+        Type::Path(path) if path.qself.is_none() => get_last_path_ident(&path.path),
+        _ => Err(syn::Error::new(
+            ty.span(),
+            "expected a plain path type (no references, tuples or generics)",
+        )),
+    }
+}
+
+/// Collects simple argument identifiers and their types from a method signature.
+pub(crate) fn collect_simple_arguments(signature: &Signature) -> syn::Result<Vec<(Ident, Type)>> {
+    let mut args = Vec::new();
+    for input in &signature.inputs {
+        if let FnArg::Typed(pat_type) = input {
+            match &*pat_type.pat {
+                Pat::Ident(pat_ident) if pat_ident.subpat.is_none() => {
+                    args.push((pat_ident.ident.clone(), (*pat_type.ty).clone()));
+                }
+                other => {
+                    return Err(syn::Error::new(
+                        other.span(),
+                        "only simple identifier arguments are supported (no destructuring patterns)",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(args)
+}
+
+/// Builds the turbofish for a generic method (empty when it has no type/const params).
+pub(crate) fn turbofish_for_method(signature: &Signature) -> proc_macro2::TokenStream {
+    let args: Vec<proc_macro2::TokenStream> = signature
+        .generics
+        .params
+        .iter()
+        .filter_map(|param| match param {
+            GenericParam::Type(param) => {
+                let ident = &param.ident;
+                Some(quote! { #ident })
+            }
+            GenericParam::Const(param) => {
+                let ident = &param.ident;
+                Some(quote! { #ident })
+            }
+            GenericParam::Lifetime(_) => None,
+        })
+        .collect();
+
+    if args.is_empty() {
+        quote! {}
+    } else {
+        quote! { ::<#(#args),*> }
+    }
+}
+
+/// Returns whether the return type is written as `Result<...>`.
+pub(crate) fn returns_result(output: &ReturnType) -> bool {
+    match output {
+        ReturnType::Type(_, ty) => match &**ty {
+            Type::Path(path) => path
+                .path
+                .segments
+                .last()
+                .is_some_and(|segment| segment.ident == "Result"),
+            _ => false,
+        },
+        ReturnType::Default => false,
+    }
 }

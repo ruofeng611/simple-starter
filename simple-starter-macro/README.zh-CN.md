@@ -10,7 +10,7 @@
 
 `simple-starter-macro` 提供 simple-starter 框架的全部**过程宏**，负责将声明式注解展开为组件注册、依赖注入、生命周期回调注册、路由挂载、安全资源收集等底层代码。
 
-> **注意**：本 crate 是纯过程宏 crate，用户**无需直接依赖**它——核心宏由 `simple-starter-core` 重导出，定时任务宏由 `simple-starter-schedule` 重导出，Web 宏由 `simple-starter-web` 重导出，安全宏由 `simple-starter-security` 重导出。仅在编写插件模块（需要同时使用多个模块的宏）时可能需要直接依赖。
+> **注意**：本 crate 是纯过程宏 crate，用户**无需直接依赖**它——核心宏由 `simple-starter-core` 重导出，AOP 宏由 `simple-starter-aop` 重导出，定时任务宏由 `simple-starter-schedule` 重导出，Web 宏由 `simple-starter-web` 重导出，安全宏由 `simple-starter-security` 重导出。仅在编写插件模块（需要同时使用多个模块的宏）时可能需要直接依赖。
 
 ## 一、基本原理
 
@@ -31,6 +31,7 @@ struct UserService { /* ... */ }
 // 构造元数据：依赖列表 + 构造闭包 + 生命周期闭包
 ::simple_starter_core::submit! {
     ::simple_starter_core::ComponentProcessorFactory {
+        type_id: ::std::any::TypeId::of::<UserService>(),
         dependencies: &[],
         trait_dependencies: &[],
         type_dependencies: &[],
@@ -48,11 +49,11 @@ struct UserService { /* ... */ }
 }
 ```
 
-应用启动时遍历 inventory 收集到的全部 `ComponentProcessorFactory`，完成注册、条件过滤、拓扑排序与创建。
+应用启动时遍历 inventory 收集到的全部 `ComponentProcessorFactory`，完成注册、条件过滤、拓扑排序与创建。`type_id` 是该工厂产出的声明类型（`TypeId::of::<T>()`），供定义期元数据、切面类型匹配与安装期一致性校验使用；组件被切面代理包装后，运行期实例类型与声明类型可以不同。
 
 ### 2. 绝对路径引用运行时
 
-宏展开代码通过**绝对路径**引用运行时与兄弟模块（`::simple_starter_core::...`、`::simple_starter_web::...`、`::simple_starter_security::...`），与用户的 `use` 导入无关，任何命名空间下展开都能正确解析。
+宏展开代码通过**绝对路径**引用运行时与兄弟模块（`::simple_starter_core::...`、`::simple_starter_aop::...`、`::simple_starter_web::...`、`::simple_starter_security::...`），与用户的 `use` 导入无关，任何命名空间下展开都能正确解析。
 
 ### 3. 条件惰性闭包
 
@@ -228,6 +229,29 @@ struct LoginListener;
 #[async_trait::async_trait]
 impl EventListener<UserLoginEvent> for LoginListener {
     async fn on_event(&self, event: &UserLoginEvent) -> anyhow::Result<()> { Ok(()) }
+}
+```
+
+### AOP 宏（由 simple-starter-aop 重导出）
+
+| 宏 | 作用 | 详见 |
+|---|---|---|
+| `#[aspect]` | 作用于 `impl Trait for Type`，生成方法级切面代理；`mode = "typed"`（默认）配 `Around`，`mode = "simple"` 配 `SimpleAspect`；`advice = [...]` 声明全局切面 | [aop README](../simple-starter-aop/README.zh-CN.md) |
+| `#[advise]` | 方法级切面标记，仅在外层 `#[aspect]` 中生效，追加该方法专属 advice | [aop README](../simple-starter-aop/README.zh-CN.md) |
+
+```rust
+use simple_starter_aop::{Around, MethodContext, aspect};
+
+#[component]
+pub struct GreeterImpl;
+
+#[aspect(advice = [AuditAspect])]
+#[async_trait]
+impl Greeter for GreeterImpl {
+    #[advise(LogAspect)]
+    async fn greet(&self, name: String) -> anyhow::Result<String> {
+        Ok(format!("Hello, {name}"))
+    }
 }
 ```
 
