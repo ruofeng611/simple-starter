@@ -134,9 +134,27 @@ pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 // 1. 基础依赖重导出
 pub use anyhow; // 用于统一的 Result<T, anyhow::Error> 错误处理
 pub use async_trait::async_trait; // 异步 trait 宏（切面宏展开与用户 trait 共用）
-pub use inventory::submit; // 用于 submit! 宏进行组件/路由注册（全部宏展开代码统一经此路径）
 pub use toml; // 配置值类型（宏展开代码与用户配置访问使用）
 pub use tracing; // 用于日志记录 (info!, error!, debug! 等)
+
+/// Wrapper around `inventory::submit!` that isolates consumers from dependency-internal
+/// `unexpected_cfgs` diagnostics in the macro expansion.
+///
+/// ---
+///
+/// 对 `inventory::submit!` 的包装，隔离依赖宏展开中与使用方无关的 `unexpected_cfgs` 诊断。
+#[macro_export]
+macro_rules! submit {
+    ($($value:tt)*) => {
+        #[allow(unexpected_cfgs)]
+        const _: () = {
+            $crate::__inventory_submit! { $($value)* }
+        };
+    };
+}
+
+#[doc(hidden)]
+pub use inventory::submit as __inventory_submit;
 
 // 2. 核心宏重导出（依赖方无需直接依赖 simple-starter-macro）
 pub use simple_starter_macro::{

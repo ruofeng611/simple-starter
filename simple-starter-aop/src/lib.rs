@@ -65,5 +65,22 @@ pub use registration::{AspectRegistration, AspectWrapFn, resolve_advice};
 pub use simple::{SimpleAspect, run_simple};
 pub use typed::Around;
 
-pub use inventory::submit;
+/// Wrapper around `inventory::submit!` that isolates consumers from dependency-internal
+/// `unexpected_cfgs` diagnostics in the macro expansion.
+///
+/// ---
+///
+/// 对 `inventory::submit!` 的包装，隔离依赖宏展开中与使用方无关的 `unexpected_cfgs` 诊断。
+#[macro_export]
+macro_rules! submit {
+    ($($value:tt)*) => {
+        #[allow(unexpected_cfgs)]
+        const _: () = {
+            $crate::__inventory_submit! { $($value)* }
+        };
+    };
+}
+
+#[doc(hidden)]
+pub use inventory::submit as __inventory_submit;
 pub use simple_starter_macro::{advise, aspect};
