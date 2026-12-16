@@ -22,6 +22,12 @@
 /// 由 `#[security]` 宏在编译期生成并注册，包含一个 Web 接口的完整权限元数据。
 #[derive(Debug, Clone)]
 pub struct ResourceEntry {
+    /// HTTP method (uppercase, e.g. `"GET"`, `"POST"`, `"PUT"`, `"DELETE"`).
+    ///
+    /// ---
+    ///
+    /// HTTP 方法（大写，如 `"GET"`、`"POST"`、`"PUT"`、`"DELETE"`）
+    pub method: &'static str,
     /// Full path pattern (e.g. `/api/users/:id`).
     ///
     /// ---

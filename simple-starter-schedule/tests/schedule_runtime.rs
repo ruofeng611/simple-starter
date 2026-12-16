@@ -18,7 +18,7 @@ async fn free_tick() {
 }
 
 /// 自由函数任务：配置中 `enabled = false`
-#[cron_job(every = "1s")]
+#[cron_job(every = "200ms")]
 async fn disabled_tick() {
     DISABLED_TICKS.fetch_add(1, Ordering::SeqCst);
 }
@@ -28,8 +28,8 @@ struct TickService;
 
 #[scheduled]
 impl TickService {
-    /// 组件方法任务：默认每 1 秒触发
-    #[cron_job(every = "1s")]
+    /// 组件方法任务：默认每 200 毫秒触发
+    #[cron_job(every = "200ms")]
     async fn component_tick(&self) {
         COMPONENT_TICKS.fetch_add(1, Ordering::SeqCst);
     }
@@ -46,7 +46,7 @@ fn runs_registered_jobs_and_honors_config() {
         shutdown_grace_ms = 200
 
         [cron.jobs.free_tick]
-        every = "1s"
+        every = "200ms"
 
         [cron.jobs.disabled_tick]
         enabled = false
@@ -58,8 +58,8 @@ fn runs_registered_jobs_and_honors_config() {
         .register_plugin(SchedulePlugin::new())
         .add_default_config(config)
         .set_main_loop_hook(|app| {
-            // 1 秒间隔在两轮触发之后收尾，确保至少各执行一次
-            std::thread::sleep(Duration::from_millis(2500));
+            // 200ms 间隔在约三轮触发时间后收尾，确保至少各执行一次
+            std::thread::sleep(Duration::from_millis(700));
             drop(app);
         })
         .run();

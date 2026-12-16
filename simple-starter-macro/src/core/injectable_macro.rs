@@ -43,25 +43,22 @@ pub(crate) fn injectable_on_impl(
                 trait_type_id: ::std::any::TypeId::of::<dyn #trait_type>(),
                 impl_type_id: ::std::any::TypeId::of::<#impl_type>(),
                 accessor: |arc_any: ::std::sync::Arc<dyn ::std::any::Any + Send + Sync>|
-                    -> ::std::option::Option<::simple_starter_core::TraitObjectEntry>
+                    -> ::std::boxed::Box<dyn ::std::any::Any + Send + Sync>
                 {
-                    let arc: ::std::sync::Arc<#impl_type> = arc_any.downcast::<#impl_type>().ok()?;
-                    // 先 coerce 到 dyn Trait（完整 vtable）
+                    let arc: ::std::sync::Arc<#impl_type> = arc_any
+                        .downcast::<#impl_type>()
+                        .unwrap_or_else(|_| {
+                            ::std::panic!(
+                                "Component instance type mismatch while erasing trait object for '{}'",
+                                ::std::any::type_name::<#impl_type>()
+                            )
+                        });
+                    // 编译器在 coercion 处生成完整的 dyn Trait 元数据，并保存在 Arc 胖指针内部
                     let arc_trait: ::std::sync::Arc<dyn #trait_type> = arc;
-                    // 拆出 coercion 生成的 dyn Trait 真实 vtable（'static 只读静态数据），
-                    // 取用侧按该 vtable 拼回 fat pointer，不依赖 vtable 布局假设。
-                    let vtable = {
-                        let raw = ::std::sync::Arc::into_raw(arc_trait.clone());
-                        // SAFETY: fat pointer 位拆解（data + vtable 两段 usize），仅观察用途
-                        let bits: [usize; 2] = unsafe { ::std::mem::transmute_copy(&raw) };
-                        // SAFETY: 与 `Arc::into_raw` 配对收回，计数复原
-                        let _ = unsafe { ::std::sync::Arc::from_raw(raw) };
-                        bits[1] as *const ()
-                    };
-                    ::std::option::Option::Some(::simple_starter_core::TraitObjectEntry {
-                        obj: arc_trait as ::std::sync::Arc<dyn ::simple_starter_core::Injectable>,
-                        vtable,
-                    })
+                    // 将 Sized 具体值 Arc<dyn Trait> 装入 Box 后整体擦除类型
+                    let boxed: ::std::boxed::Box<dyn ::std::any::Any + Send + Sync> =
+                        ::std::boxed::Box::new(arc_trait);
+                    boxed
                 },
             }
         }

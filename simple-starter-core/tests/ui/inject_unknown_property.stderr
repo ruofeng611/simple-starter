@@ -1,0 +1,5 @@
+error: unsupported #[inject] property `nam`; expected `name`
+ --> tests/ui/inject_unknown_property.rs:9:14
+  |
+9 |     #[inject(nam = "dep")]
+  |              ^^^

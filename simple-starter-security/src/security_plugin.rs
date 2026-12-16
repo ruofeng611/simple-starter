@@ -247,9 +247,12 @@ impl Plugin for SecurityPlugin {
             .get_component_by_trait::<dyn UserInfoProvider>()
             .ok();
 
-        // 构建资源映射表：path_pattern -> resource_id
+        // 构建资源映射表：path_pattern -> (HTTP_METHOD -> resource_id)
         let base_path = base_path_provider.base_path();
-        let mut resource_map = std::collections::HashMap::new();
+        let mut resource_map: std::collections::HashMap<
+            String,
+            std::collections::HashMap<String, String>,
+        > = std::collections::HashMap::new();
         for entry in inventory::iter::<ResourceEntry> {
             let full_pattern = if base_path.is_empty() {
                 entry.path_pattern.to_string()
@@ -257,17 +260,20 @@ impl Plugin for SecurityPlugin {
                 let base = base_path.trim_end_matches('/');
                 format!("{}{}", base, entry.path_pattern)
             };
+            let method = entry.method.to_ascii_uppercase();
 
-            // 运行时校验路径唯一性
-            if let Some(existing) = resource_map.get(&full_pattern) {
+            // 运行时校验 (method, path_pattern) 唯一性
+            let method_map = resource_map.entry(full_pattern.clone()).or_default();
+            if let Some(existing) = method_map.get(&method) {
                 return Err(anyhow::anyhow!(
-                    "Duplicate path pattern '{}' detected: resource_id '{}' conflicts with '{}'",
+                    "Duplicate route '{} {}' detected: resource_id '{}' conflicts with '{}'",
+                    method,
                     full_pattern,
                     entry.resource_id,
                     existing
                 ));
             }
-            resource_map.insert(full_pattern, entry.resource_id.to_string());
+            method_map.insert(method, entry.resource_id.to_string());
         }
 
         let state = SecurityMiddlewareState {

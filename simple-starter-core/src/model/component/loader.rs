@@ -651,17 +651,11 @@ fn build_creation_graph(plan: &LoadPlan) -> anyhow::Result<CreationGraph> {
 
             let mut resolved_any = false;
             for impl_type_id in impls.iter() {
-                let instance_names = plan
-                    .type_instance_index
-                    .get(impl_type_id)
-                    .ok_or_else(|| {
-                        anyhow!(
-                            "Component '{}' depends on a trait (TypeId={:?}), but its implementation type {:?} is not registered",
-                            name,
-                            trait_type_id,
-                            impl_type_id
-                        )
-                    })?;
+                // 部分实现可能被条件过滤（如默认实现 on_missing_trait 退位）或定义转换器移除，
+                // 跳过未进入仓库的实现类型，全部跳过时由下方 !resolved_any 统一报错
+                let Some(instance_names) = plan.type_instance_index.get(impl_type_id) else {
+                    continue;
+                };
                 for impl_name in instance_names {
                     deps.insert(impl_name.clone());
                     resolved_any = true;
@@ -899,7 +893,8 @@ fn resolve_lifecycle(
     // 声明类型：切面代理下仍是原类型 T，生命周期注册按 T 登记
     let regs = lifecycle_index.get(&processor.declared_type_id())?;
     let arc_any = processor.get_declared_inner_arc_any()?;
-    regs.iter().find_map(|reg| (reg.accessor)(arc_any.clone()))
+    let reg = regs.first()?;
+    Some((reg.accessor)(arc_any))
 }
 
 /// Phase three: the container-level after_all_ready batch (after all components have been created
@@ -986,9 +981,9 @@ async fn run_before_destroy(container: &Arc<ComponentContainer>, sorted_keys: &[
 ///
 /// Uses the implementation type registration index (`impl_registration_index`, a startup-built local
 /// snapshot) to look up the matching registrations directly by the component's concrete type
-/// (one-to-many: one component type may register several trait implementations), converts
-/// `Arc<ConcreteType>` into `Arc<dyn Injectable>` through the accessor, and stores it in the
-/// container's `trait_obj_cache` keyed by **(trait_type_id, component instance name)**.
+/// (one-to-many: one component type may register several trait implementations), erases
+/// `Arc<ConcreteType>` into a boxed `Arc<dyn Trait>` through the accessor, and stores it in the
+/// container's `trait_obj_cache` under the two-level index **trait_type_id → component instance name**.
 ///
 /// Synchronously populates two runtime instance name indexes:
 /// - `type_instance_names`: the type dimension (mandatory after each component is created)
@@ -1004,8 +999,8 @@ async fn run_before_destroy(container: &Arc<ComponentContainer>, sorted_keys: &[
 ///
 /// 通过实现类型注册索引（`impl_registration_index`，启动期构建的局部快照）
 /// 按组件具体类型直接查询匹配的注册项（一对多：一个组件类型可注册多个 trait 实现），
-/// 通过 accessor 将 `Arc<ConcreteType>` 转换为 `Arc<dyn Injectable>`，
-/// 以 **(trait_type_id, 组件实例名)** 为 key 存入容器的 `trait_obj_cache`。
+/// 通过 accessor 将 `Arc<ConcreteType>` 擦除为装箱的 `Arc<dyn Trait>`，
+/// 以 **trait_type_id → 组件实例名** 两级索引存入容器的 `trait_obj_cache`。
 ///
 /// 同步填充两个运行时实例名索引：
 /// - `type_instance_names`：类型维度（每个组件 create 后必填）
@@ -1051,31 +1046,31 @@ fn populate_trait_obj_cache(
     // 2. 按实现类型索引查询匹配的 trait 实现注册，填充 trait 缓存与 trait 维度索引
     if let Some(regs) = impl_registration_index.get(&component_type_id) {
         for reg in regs {
-            if let Some(entry) = (reg.accessor)(arc_any.clone()) {
-                // cache key: (trait_type_id, 组件实例名)
-                let cache_key = (reg.trait_type_id, component_instance_name.clone());
-                container
-                    .trait_obj_cache
+            let entry = (reg.accessor)(arc_any.clone());
+            // cache key: trait_type_id -> 组件实例名
+            container
+                .trait_obj_cache
+                .get_mut()
+                .expect("trait_obj_cache must be mutable during creation")
+                .entry(reg.trait_type_id)
+                .or_default()
+                .insert(component_instance_name.clone(), entry);
+            {
+                let names_entry = container
+                    .trait_instance_names
                     .get_mut()
-                    .expect("trait_obj_cache must be mutable during creation")
-                    .insert(cache_key, entry);
-                {
-                    let names_entry = container
-                        .trait_instance_names
-                        .get_mut()
-                        .expect("trait_instance_names must be mutable during creation")
-                        .entry(reg.trait_type_id)
-                        .or_default();
-                    if !names_entry.contains(component_instance_name) {
-                        names_entry.push(component_instance_name.clone());
-                    }
+                    .expect("trait_instance_names must be mutable during creation")
+                    .entry(reg.trait_type_id)
+                    .or_default();
+                if !names_entry.contains(component_instance_name) {
+                    names_entry.push(component_instance_name.clone());
                 }
-                tracing::debug!(
-                    "Registered trait object: instance '{}' as trait TypeId={:?}",
-                    component_instance_name,
-                    reg.trait_type_id
-                );
             }
+            tracing::debug!(
+                "Registered trait object: instance '{}' as trait TypeId={:?}",
+                component_instance_name,
+                reg.trait_type_id
+            );
         }
     }
     Ok(())

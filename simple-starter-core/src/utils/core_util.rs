@@ -85,18 +85,11 @@ pub enum TomlConfigError {
     #[error("Configuration path '{path}' not found (missing key)")]
     PathNotFound { path: String },
 
-    #[error("Failed to convert TOML to JSON for path '{path}': {source}")]
-    TomlToJsonConversionFailed {
-        path: String,
-        #[source]
-        source: serde_json::Error,
-    },
-
     #[error("Failed to deserialize config at path '{path}': {source}")]
     DeserializationFailed {
         path: String,
         #[source]
-        source: serde_json::Error,
+        source: toml::de::Error,
     },
 }
 
@@ -142,15 +135,11 @@ where
             path: path.to_string(),
         })?;
 
-    let json_value = serde_json::to_value(value).map_err(|source| {
-        TomlConfigError::TomlToJsonConversionFailed {
+    value
+        .clone()
+        .try_into::<T>()
+        .map_err(|source| TomlConfigError::DeserializationFailed {
             path: path.to_string(),
             source,
-        }
-    })?;
-
-    serde_json::from_value(json_value).map_err(|source| TomlConfigError::DeserializationFailed {
-        path: path.to_string(),
-        source,
-    })
+        })
 }

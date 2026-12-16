@@ -2,11 +2,9 @@
 
 [English](README.md) | 简体中文
 
-> **实验性与 unsafe 边界**
+> **实验性状态**
 >
 > - 当前为 0.x 实验性版本，公开 API 可能发生破坏性变更。
-> - trait 注入通过在 trait object coercion 时记录 vtable 与数据指针来还原 `Arc<dyn Trait>`，依赖当前 Rust 的胖指针布局。该布局不是语言标准承诺，也不是稳定 ABI，升级编译器前请先运行测试。
-> - 还原出的 vtable 仅在当前进程内有效，禁止持久化或跨进程传递。
 
 `simple-starter-web` 是 simple-starter 的 **Web 插件模块**：集成 Axum 框架，提供路由自动收集、REST 控制器、统一 JSON 响应与监听器扩展，并重导出全部 Web 宏。
 

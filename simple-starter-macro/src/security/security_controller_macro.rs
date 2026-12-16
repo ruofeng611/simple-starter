@@ -1,5 +1,5 @@
 use crate::security::security_utils::*;
-use crate::utils::macro_build_util::combine_paths;
+use crate::utils::macro_build_util::{attr_path_ends_with, combine_paths};
 use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::quote;
@@ -61,12 +61,10 @@ pub(crate) fn security_controller_macro(args: TokenStream, input: TokenStream) -
     };
 
     // 强制约束：必须搭配 #[rest_controller] 使用
-    let has_rest_controller = item_impl.attrs.iter().any(|attr| {
-        attr.path()
-            .get_ident()
-            .map(|i| i == "rest_controller")
-            .unwrap_or(false)
-    });
+    let has_rest_controller = item_impl
+        .attrs
+        .iter()
+        .any(|attr| attr_path_ends_with(attr, "rest_controller"));
     if !has_rest_controller {
         return syn::Error::new(
             Span::call_site(),
@@ -78,7 +76,10 @@ pub(crate) fn security_controller_macro(args: TokenStream, input: TokenStream) -
 
     // 提取 controller 名称和 base_path
     let controller_name = extract_controller_name(&item_impl.self_ty);
-    let base_path = extract_rest_controller_path(&item_impl.attrs);
+    let base_path = match extract_rest_controller_path(&item_impl.attrs) {
+        Ok(path) => path,
+        Err(err) => return err.to_compile_error().into(),
+    };
 
     // 模块级默认值
     let module_id = args.module_id.unwrap_or_else(|| controller_name.clone());
@@ -88,13 +89,18 @@ pub(crate) fn security_controller_macro(args: TokenStream, input: TokenStream) -
 
     for item in &item_impl.items {
         if let syn::ImplItem::Fn(method) = item {
-            // 只处理有 mapping 标记的方法
-            let Some((_, method_path)) = find_mapping_attr(&method.attrs) else {
-                continue;
+            // 只处理显式标记了 #[security_resource] 的方法
+            let resource_args = match find_security_resource_attr(&method.attrs) {
+                Ok(Some(args)) => args,
+                Ok(None) => continue,
+                Err(err) => return err.to_compile_error().into(),
             };
 
-            // 只处理显式标记了 #[security_resource] 的方法
-            let Some(resource_args) = find_security_resource_attr(&method.attrs) else {
+            // 解析方法上的 mapping 标记
+            let Some((http_method, method_path)) = (match find_mapping_attr(&method.attrs) {
+                Ok(info) => info,
+                Err(err) => return err.to_compile_error().into(),
+            }) else {
                 continue;
             };
 
@@ -110,6 +116,7 @@ pub(crate) fn security_controller_macro(args: TokenStream, input: TokenStream) -
             registrations.push(quote! {
                 ::simple_starter_core::submit! {
                     ::simple_starter_security::ResourceEntry {
+                        method: #http_method,
                         path_pattern: #full_path,
                         resource_id: #resource_id,
                         resource_name: #resource_name,

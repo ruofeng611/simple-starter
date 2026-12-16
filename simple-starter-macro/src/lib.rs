@@ -1,10 +1,8 @@
 //! # simple-starter procedural macro collection
 //!
-//! > **Experimental status and unsafe boundary**
+//! > **Experimental status**
 //! >
 //! > - This is an experimental 0.x release, so the public API may change in breaking ways.
-//! > - The trait injection performed during macro expansion relies on the current fat-pointer layout of Rust (neither a language guarantee nor a stable ABI); run the tests before upgrading the compiler.
-//! > - The restored vtable is valid only inside the current process; persisting it or passing it across processes is forbidden.
 //!
 //! This crate provides every declarative macro of the simple-starter framework, grouped by target runtime:
 //!
@@ -36,11 +34,9 @@
 //!
 //! # simple-starter 过程宏集合
 //!
-//! > **实验性与 unsafe 边界**
+//! > **实验性状态**
 //! >
 //! > - 当前为 0.x 实验性版本，公开 API 可能发生破坏性变更。
-//! > - 宏展开的 trait 注入依赖当前 Rust 的胖指针布局（非语言标准承诺，也不是稳定 ABI），升级编译器前请先运行测试。
-//! > - 还原出的 vtable 仅在当前进程内有效，禁止持久化或跨进程传递。
 //!
 //! 本 crate 提供 simple-starter 框架的全部声明式宏，按目标运行时分组：
 //!
@@ -274,8 +270,9 @@ pub fn injectable(args: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// Turns a function into a component factory, used to create instances of third-party types
 /// whose source code cannot be modified directly.
-/// The return value must be `Result<T>` or `anyhow::Result<T>`; the macro extracts the inner
-/// type `T` automatically and uses it as the component type.
+/// Both synchronous and asynchronous functions are supported. The return type may be
+/// `Result<T, E>` / `anyhow::Result<T>` (the macro extracts the inner type `T` as the component
+/// type and propagates errors with `?`), or the component type `T` directly.
 ///
 /// Arguments:
 /// - `name`: the component instance name (optional; defaults to the short type name);
@@ -307,7 +304,8 @@ pub fn injectable(args: TokenStream, item: TokenStream) -> TokenStream {
 /// 定义一个组件提供者（Provider）。
 ///
 /// 将函数转换为组件工厂，用于创建无法直接修改源码的第三方类型实例。
-/// 返回值必须为 `Result<T>` 或 `anyhow::Result<T>`，宏会自动提取内部类型 `T` 作为组件类型。
+/// 支持同步与异步函数；返回值可以是 `Result<T, E>` / `anyhow::Result<T>`
+/// （宏自动提取内部类型 `T` 作为组件类型，错误经 `?` 向上传播），也可以直接返回组件类型 `T`。
 ///
 /// 参数：
 /// - `name`：组件实例名（可选，缺省取类型短名）；

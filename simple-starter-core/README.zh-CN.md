@@ -2,11 +2,9 @@
 
 [English](README.md) | 简体中文
 
-> **实验性与 unsafe 边界**
+> **实验性状态**
 >
 > - 当前为 0.x 实验性版本，公开 API 可能发生破坏性变更。
-> - trait 注入通过在 trait object coercion 时记录 vtable 与数据指针来还原 `Arc<dyn Trait>`，依赖当前 Rust 的胖指针布局。该布局不是语言标准承诺，也不是稳定 ABI，升级编译器前请先运行测试。
-> - 还原出的 vtable 仅在当前进程内有效，禁止持久化或跨进程传递。
 
 `simple-starter-core` 是 simple-starter 框架的**运行时核心**：提供配置管理、组件模型、装配期定义变换、依赖注入、插件系统、事件系统与生命周期管理。web / security 等插件与用户应用都构建在它之上。
 
@@ -37,14 +35,14 @@
 | `Arc<dyn Trait>`（有名称） | 按 trait + 名称注入指定实现 | 组件名 |
 | `Vec<Arc<dyn Trait>>` | 收集该 trait 的全部实现（不可按名） | trait TypeId |
 
-### 3. trait 对象注入与"trait 还原"原理
+### 3. trait 对象注入与安全类型擦除
 
-`Arc<dyn Trait>` 注入的关键难点是：trait 对象是**胖指针**（数据指针 + vtable 指针），而 Rust 的 vtable 布局未规范化，无法仅凭类型信息从零构造。
+`Arc<dyn Trait>` 注入需要把组件实例以 trait object 形式缓存起来，供运行期按 trait 查询。框架全程使用 safe 代码完成：
 
-框架的解法是"**记录 + 还原**"两步：
+1. **写入侧**：`#[injectable]` 宏生成 accessor，先对组件实例（`Arc<dyn Any + Send + Sync>`）做 safe downcast 到具体类型 `Arc<ConcreteType>`，再正向 coercion 为 `Arc<dyn Trait>`（编译器由此生成完整的 trait object 元数据并保存在胖指针内）；随后把这个 Sized 具体值 `Arc<dyn Trait>` 装入 `Box<dyn Any + Send + Sync>` 实现类型擦除，存入按 `TypeId::of::<dyn Trait>()` → 实例名两级索引的 `trait_obj_cache`。
+2. **读取侧**：注入时从缓存取出 `Box<dyn Any + Send + Sync>`，用 `downcast_ref::<Arc<Trait>>()`（普通的 `Any` 向下转型到具体 Sized 类型 `Arc<dyn Trait>`）并克隆返回 `Arc<dyn Trait>`。
 
-1. **写入侧（coercion 瞬间记录）**：`#[injectable]` 宏生成 accessor，在 `Arc<ConcreteType>` 被向上转型（upcasting coercion）为 `Arc<dyn Injectable>` 的那一刻，编译器算出真实的 vtable——accessor 顺势把这个 vtable 与数据指针一起写入缓存条目 `TraitObjectEntry`（vtable 是 `'static` 只读数据，可安全长期保存）。
-2. **读取侧（拼回胖指针）**：注入时取出缓存的"数据指针 + 记录 vtable"，拼回 `Arc<dyn Trait>` 胖指针，完成 trait 还原。
+整个链路不拆解、不拼装胖指针，不依赖任何 vtable 布局假设，也不包含 `unsafe` 代码。
 
 配合 `TypeId` 直接匹配（trait 依赖在宏展开期生成 `TypeId::of::<dyn Trait>()`，const fn 编译期求值），全程无字符串桥接，跨 crate 同名 trait 不冲突。
 
@@ -121,7 +119,8 @@ fn main() {
 | `set_main_loop_hook(f)` | 自定义主循环（GUI 框架接管主线程，钩子按值接收 Application；主循环结束后 Application 析构自动执行关闭流程，主循环不返回时需在进程退出前手动 `drop(application)`） |
 | `context()` / `context_mut()` | 获取应用上下文 `AppContext`（配置、组件容器、扩展存储、后台任务注册器） |
 | `get_runtime_as_ref()` / `get_runtime_as_mut()` | 获取 Tokio 运行时引用（日常使用经 `handle().clone()` 跨线程 spawn） |
-| `run()` | 启动应用（阻塞） |
+| `try_run()` | 启动应用（阻塞）并返回 `anyhow::Result<()>`；启动失败时不吞错，便于 CLI 返回非零退出码或在集成测试中断言启动失败 |
+| `run()` | 启动应用（阻塞）；`try_run()` 的包装，失败时向 stderr 打印 `FATAL` 错误 |
 
 > 关闭流程由 `Drop` 自动执行（取消任务 → 关闭钩子 → 插件逆序关闭 → 组件逆序销毁），无需用户显式调用。
 > 若宿主进程绕过析构直接终止（如 GUI 框架经 `std::process::exit` 退出），`Drop` 不会触发，需在进程退出前手动 `drop(application)` 保证关闭流程执行。
@@ -238,7 +237,7 @@ impl Plugin for MyPlugin {
 
 ### 5. Injectable trait（可注入 trait 的 supertrait）
 
-所有**可注入 trait** 必须继承 `Injectable`（`Any + Send + Sync` 的 blanket impl），使 trait 对象可统一擦除为 `Arc<dyn Injectable>` 存入注入缓存：
+所有**可注入 trait** 必须继承 `Injectable`（`Any + Send + Sync` 的 blanket impl），使可注入 trait 及其 `dyn` 形式满足 `Any + Send + Sync + 'static` 约束，从而可将 `Arc<dyn Trait>` 作为 Sized 具体值装箱存入类型擦除缓存并在取用时安全复原：
 
 ```rust
 use simple_starter_core::Injectable;

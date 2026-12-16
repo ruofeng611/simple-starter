@@ -52,17 +52,23 @@ pub(crate) fn event_listener_on_impl(
                 event_type_id: ::std::any::TypeId::of::<#event_type>(),
                 impl_type_id: ::std::any::TypeId::of::<#impl_type>(),
                 adapter: |arc_any: ::std::sync::Arc<dyn ::std::any::Any + Send + Sync>|
-                    -> ::std::option::Option<::std::sync::Arc<dyn ::simple_starter_core::AnyEventListener>>
+                    -> ::std::sync::Arc<dyn ::simple_starter_core::AnyEventListener>
                 {
                     // 还原链路全程 safe，不依赖 vtable 布局假设：
                     // safe downcast Any → 具体实现类型（按 Any vtable 的 type_id 槽比对）
-                    let arc_impl: ::std::sync::Arc<#impl_type> =
-                        arc_any.downcast::<#impl_type>().ok()?;
+                    let arc_impl: ::std::sync::Arc<#impl_type> = arc_any
+                        .downcast::<#impl_type>()
+                        .unwrap_or_else(|_| {
+                            ::std::panic!(
+                                "Component instance type mismatch while resolving event listener for '{}'",
+                                ::std::any::type_name::<#impl_type>()
+                            )
+                        });
                     // 正向 coercion 具体类型 → dyn EventListener<E>（完整 vtable）
                     let listener: ::std::sync::Arc<dyn #trait_type> = arc_impl;
-                    ::std::option::Option::Some(::std::sync::Arc::new(
+                    ::std::sync::Arc::new(
                         ::simple_starter_core::TypedListenerAdapter { inner: listener },
-                    ))
+                    )
                 },
             }
         }

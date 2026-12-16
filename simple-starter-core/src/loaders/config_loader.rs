@@ -26,6 +26,9 @@ use toml::Value;
 /// 2. If a profile is specified, loads application-{profile}.toml and merges it in.
 /// 3. Merges the user configuration on top of the Application default configuration and returns the final configuration.
 ///
+/// Returns the merged configuration together with the paths of the configuration files that were actually
+/// found and loaded (in load order), so that `Application` can log them once tracing is initialized.
+///
 /// ---
 ///
 /// 加载并合并全局配置
@@ -34,12 +37,14 @@ use toml::Value;
 /// 1. 加载用户配置（application.toml）。
 /// 2. 若指定了 profile，则加载 application-{profile}.toml 并合并。
 /// 3. 将用户配置合并到 Application 的默认配置之上，返回最终配置。
-pub(crate) fn global_config_load(default_config: Value) -> Result<Value> {
-    let user_config = load_user_config()?;
+///
+/// 同时返回实际命中并加载的配置文件路径（按加载顺序），供 `Application` 在日志系统就绪后补记来源日志。
+pub(crate) fn global_config_load(default_config: Value) -> Result<(Value, Vec<PathBuf>)> {
+    let (user_config, config_files) = load_user_config()?;
     // 注意：merge_toml_values(base, overlay)，这里 base 是默认配置，overlay 是用户文件配置
     let final_config = merge_toml_values(default_config, user_config);
 
-    Ok(final_config)
+    Ok((final_config, config_files))
 }
 
 /// Loads the user configuration files
@@ -47,9 +52,13 @@ pub(crate) fn global_config_load(default_config: Value) -> Result<Value> {
 /// ---
 ///
 /// 加载用户配置文件
-fn load_user_config() -> Result<Value> {
+fn load_user_config() -> Result<(Value, Vec<PathBuf>)> {
     // 1. 加载基础配置 application.toml
-    let base_config = load_toml_file("application.toml")?;
+    let (base_config, base_path) = load_toml_file("application.toml")?;
+    let mut config_files = Vec::new();
+    if let Some(path) = base_path {
+        config_files.push(path);
+    }
 
     // 2. 确定 Profile (优先级: 环境变量 > 配置文件)
     let profile = std::env::var("APP_PROFILE")
@@ -68,11 +77,14 @@ fn load_user_config() -> Result<Value> {
         && !profile_name.is_empty()
     {
         let profile_filename = format!("application-{}.toml", profile_name);
-        let profile_config = load_toml_file(&profile_filename)?;
-        return Ok(merge_toml_values(base_config, profile_config));
+        let (profile_config, profile_path) = load_toml_file(&profile_filename)?;
+        if let Some(path) = profile_path {
+            config_files.push(path);
+        }
+        return Ok((merge_toml_values(base_config, profile_config), config_files));
     }
 
-    Ok(base_config)
+    Ok((base_config, config_files))
 }
 
 /// Loads a single TOML file from the standard locations
@@ -82,6 +94,8 @@ fn load_user_config() -> Result<Value> {
 /// 2. `./resources/`
 /// 3. `<exe_dir>/resources/`
 ///
+/// Returns the loaded value and the matched path (`None` when no candidate exists).
+///
 /// ---
 ///
 /// 从标准路径加载单个 TOML 文件
@@ -90,7 +104,9 @@ fn load_user_config() -> Result<Value> {
 /// 1. `CONFIG_DIR` 环境变量
 /// 2. `./resources/`
 /// 3. `<exe_dir>/resources/`
-fn load_toml_file(filename: &str) -> Result<Value> {
+///
+/// 返回加载结果及其命中的路径（所有候选均不存在时为 `None`）。
+fn load_toml_file(filename: &str) -> Result<(Value, Option<PathBuf>)> {
     let mut candidate_paths = Vec::new();
 
     // 1. 检查环境变量
@@ -114,16 +130,16 @@ fn load_toml_file(filename: &str) -> Result<Value> {
     let path = candidate_paths.into_iter().find(|p| p.exists());
 
     match path {
-        Some(ref p) => {
-            let content = fs::read_to_string(p)
+        Some(p) => {
+            let content = fs::read_to_string(&p)
                 .with_context(|| format!("Failed to read TOML file '{}'", p.display()))?;
             let value: Value = toml::from_str(&content)
                 .with_context(|| format!("Failed to parse TOML file '{}'", p.display()))?;
-            Ok(value)
+            Ok((value, Some(p)))
         }
         None => {
             // 文件不存在视为正常，返回空配置
-            Ok(Value::Table(toml::value::Table::new()))
+            Ok((Value::Table(toml::value::Table::new()), None))
         }
     }
 }

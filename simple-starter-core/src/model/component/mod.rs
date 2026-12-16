@@ -12,7 +12,7 @@
 //!
 //! Container data:
 //! - `repository`: component repository (component name -> component processor)
-//! - `trait_obj_cache`: trait object cache ((trait_type_id, instance name) -> erased object + vtable)
+//! - `trait_obj_cache`: trait object cache (trait_type_id -> instance name -> type-erased `Arc<dyn Trait>`)
 //! - `type_instance_names`: concrete type -> instance name index
 //! - `trait_instance_names`: trait -> implemented instance name index
 //! - `primary_by_type`: concrete type -> primary instance name index
@@ -35,7 +35,7 @@
 //!
 //! 容器数据：
 //! - `repository`：组件仓库（组件名 → 组件处理器）
-//! - `trait_obj_cache`：trait object 缓存（(trait_type_id, 实例名) → 擦除对象 + vtable）
+//! - `trait_obj_cache`：trait object 缓存（trait_type_id → 实例名 → 类型擦除的 `Arc<dyn Trait>`）
 //! - `type_instance_names`：具体类型 → 实例名索引
 //! - `trait_instance_names`：trait → 实现实例名索引
 //! - `primary_by_type`：具体类型 → primary 实例名索引
@@ -72,18 +72,30 @@ use toml::Value;
 /// Trait object accessor function signature
 ///
 /// Input: `Arc<dyn Any + Send + Sync>` (the type-erased form of the component instance)
-/// Output: `Option<TraitObjectEntry>` (the coerced trait object + the vtable used for restoration)
-/// Generated at compile time by the `#[component]` macro on impl blocks; since the concrete
-/// type and the trait are known, the conversion is performed directly.
+/// Output: `Box<dyn Any + Send + Sync>` (the boxed `Arc<dyn Trait>`, erased as a Sized
+/// concrete value)
+/// Generated at compile time by the `#[injectable]` macro on impl blocks; since the concrete
+/// type and the trait are known, the conversion is performed directly with a safe downcast
+/// followed by a forward coercion. The concrete type is guaranteed to match by the loader's
+/// type index; a mismatch panics as an internal invariant violation.
 ///
 /// ---
 ///
 /// trait object 访问器函数签名
 ///
 /// 输入: `Arc<dyn Any + Send + Sync>`（组件实例的类型擦除形式）
-/// 输出: `Option<TraitObjectEntry>`（coerce 后的 trait object + 还原用 vtable）
-/// 由 `#[component]` on impl 块宏在编译期生成，已知具体类型和 trait，直接做类型转换。
-pub type TraitObjAccessorFn = fn(Arc<dyn Any + Send + Sync>) -> Option<TraitObjectEntry>;
+/// 输出: `Box<dyn Any + Send + Sync>`（装箱后的 `Arc<dyn Trait>`，作为 Sized 具体值擦除）
+/// 由 `#[injectable]` 宏在 impl 块上生成，已知具体类型和 trait，
+/// 通过 safe downcast + 正向 coercion 直接完成转换。loader 按类型索引调用，具体类型必然匹配；
+/// 不匹配属于内部不变量破坏，会直接 panic。
+pub type TraitObjAccessorFn = fn(Arc<dyn Any + Send + Sync>) -> Box<dyn Any + Send + Sync>;
+
+/// Trait object cache storage: trait_type_id -> instance name -> boxed `Arc<dyn Trait>`
+///
+/// ---
+///
+/// trait object 缓存存储：trait_type_id → 实例名 → 装箱的 `Arc<dyn Trait>`
+type TraitObjCache = HashMap<TypeId, HashMap<String, Box<dyn Any + Send + Sync>>>;
 
 /// Unique identifier of a component: the component name (globally unique, across concrete types)
 ///
@@ -328,8 +340,8 @@ pub trait ComponentProcessor: Any + Send + Sync {
 
 /// Super-trait of all injectable traits
 ///
-/// Requires trait objects to satisfy `Any + Send + Sync`, so that `Arc<dyn Trait>` can be erased
-/// into `Arc<dyn Injectable>` and stored in a unified store.
+/// Requires trait objects to satisfy `Any + Send + Sync`, so that `Arc<dyn Trait>` can be stored
+/// as a type-erased cache entry and later recovered by a safe `Any` downcast.
 /// Every concrete `'static` type implements this trait automatically.
 ///
 /// ---
@@ -337,60 +349,10 @@ pub trait ComponentProcessor: Any + Send + Sync {
 /// 所有可注入 trait 的 super_trait
 ///
 /// 要求 trait object 必须满足 `Any + Send + Sync`，
-/// 从而能够将 `Arc<dyn Trait>` 擦除为 `Arc<dyn Injectable>` 存入统一存储。
+/// 从而使 `Arc<dyn Trait>` 可作为类型擦除缓存条目安全存取，并在取用时经 safe `Any` downcast 复原。
 /// 所有具体的 `'static` 类型自动实现此 trait。
 pub trait Injectable: Any + Send + Sync {}
 impl<T: Any + Send + Sync> Injectable for T {}
-
-/// Trait object cache entry: the type-erased object + the vtable used for restoration
-///
-/// Trait restoration principle: a Rust trait object is a fat pointer made of a data pointer plus a
-/// vtable pointer, and the vtable layout is an unspecified implementation detail, so `Arc<dyn Trait>`
-/// cannot be restored safely from `Arc<dyn Injectable>` alone. Therefore, when this entry is written
-/// into the cache (at the instant of the upcasting coercion inside the accessor), it records the
-/// real dyn Trait vtable pointer computed by the compiler (`'static` read-only static data); the
-/// reading side reassembles the fat pointer from the data pointer plus the recorded vtable and can
-/// then restore it safely, relying on no assumption about the vtable layout.
-///
-/// ---
-///
-/// trait object 缓存条目：类型擦除对象 + 还原用 vtable
-///
-/// trait 还原原理：Rust 的 trait object 是「数据指针 + vtable 指针」组成的 fat pointer，
-/// vtable 布局属未规范化的实现细节，无法仅凭 `Arc<dyn Injectable>` 安全还原出
-/// `Arc<dyn Trait>`。因此本条目在写入缓存时（accessor 内 upcasting coercion 的瞬间）
-/// 记录编译器算出的 dyn Trait 真实 vtable 指针（'static 只读静态数据）；
-/// 取用侧用「数据指针 + 记录的 vtable」拼回 fat pointer 即可安全还原，
-/// 不依赖任何 vtable 布局假设。
-pub struct TraitObjectEntry {
-    /// The type-erased component trait object (the holder inside the cache)
-    ///
-    /// ---
-    ///
-    /// 类型擦除后的组件 trait object（缓存中的持有者）
-    pub obj: Arc<dyn Injectable>,
-    /// The real dyn Trait vtable pointer produced by the coercion (`'static` read-only static data)
-    ///
-    /// ---
-    ///
-    /// coercion 生成的 dyn Trait 真实 vtable 指针（'static 只读静态数据）
-    pub vtable: *const (),
-}
-
-impl Clone for TraitObjectEntry {
-    fn clone(&self) -> Self {
-        Self {
-            obj: self.obj.clone(),
-            vtable: self.vtable,
-        }
-    }
-}
-
-// SAFETY: `vtable` 指向编译器生成的 vtable 静态数据：只读、'static、无释放义务、
-// 不携带所有权，仅作还原用的元数据指针；`obj` 本身 `Send + Sync`。
-// 跨线程共享（存入容器冻结快照缓存）安全。
-unsafe impl Send for TraitObjectEntry {}
-unsafe impl Sync for TraitObjectEntry {}
 
 // =============================================================================
 // 编译期注册类型（宏生成 + inventory 收集）
@@ -470,11 +432,12 @@ pub struct TraitImplRegistration {
     pub trait_type_id: TypeId,
     /// `TypeId::of::<ConcreteType>()`
     pub impl_type_id: TypeId,
-    /// Type conversion function: `Arc<ConcreteType> → Arc<dyn Injectable>`
+    /// Type conversion function: erases the coerced `Arc<dyn Trait>` into
+    /// `Box<dyn Any + Send + Sync>`
     ///
     /// ---
     ///
-    /// 类型转换函数：`Arc<ConcreteType> → Arc<dyn Injectable>`
+    /// 类型转换函数：将 coercion 后的 `Arc<dyn Trait>` 擦除进 `Box<dyn Any + Send + Sync>`
     pub accessor: TraitObjAccessorFn,
 }
 
@@ -653,12 +616,12 @@ pub struct ComponentContainer {
     ///
     /// 组件仓库（组件名 → 组件处理器）
     pub(crate) repository: FreezeCell<HashMap<ComponentKey, Box<dyn ComponentProcessor>>>,
-    /// Trait object cache ((trait_type_id, instance name) -> erased object + restoration vtable)
+    /// Trait object cache (trait_type_id -> instance name -> boxed `Arc<dyn Trait>`)
     ///
     /// ---
     ///
-    /// trait object 缓存（(trait_type_id, 实例名) → 擦除对象 + 还原 vtable）
-    pub(crate) trait_obj_cache: FreezeCell<HashMap<(TypeId, String), TraitObjectEntry>>,
+    /// trait object 缓存（trait_type_id → 实例名 → 装箱的 `Arc<dyn Trait>`）
+    pub(crate) trait_obj_cache: FreezeCell<TraitObjCache>,
     /// Concrete type -> all created instance names of that type
     ///
     /// ---
@@ -736,13 +699,8 @@ impl ComponentContainer {
         let type_id = TypeId::of::<T>();
 
         // 1. primary 优先：显式声明的首要实例高于命名约定
-        if let Some(primary_name) = self
-            .primary_by_type
-            .get()
-            .and_then(|m| m.get(&type_id))
-            .cloned()
-        {
-            return self.get_component_by_name(primary_name);
+        if let Some(primary_name) = self.primary_by_type.get().and_then(|m| m.get(&type_id)) {
+            return self.get_component_by_name(primary_name.as_str());
         }
 
         // 2. 快速路径：默认命名（类型短名）直接命中
@@ -752,25 +710,24 @@ impl ComponentContainer {
             .get()
             .is_some_and(|r| r.contains_key(&short_name))
         {
-            return self.get_component_by_name(short_name);
+            return self.get_component_by_name(short_name.as_str());
         }
 
         // 3. 兜底：组件自定义了名称，按具体类型收集全部实例名
-        let names = self
-            .type_instance_names
-            .get()
+        let type_instance_names = self.type_instance_names.get();
+        let names = type_instance_names
             .and_then(|m| m.get(&type_id))
-            .cloned()
-            .unwrap_or_default();
-        match names.as_slice() {
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        match names {
             [] => Err(ComponentError::NotFound {
                 type_name: std::any::type_name::<T>().to_string(),
                 name: short_name,
             }),
-            [name] => self.get_component_by_name(name.clone()),
+            [name] => self.get_component_by_name(name.as_str()),
             _ => Err(ComponentError::AmbiguousComponent {
                 type_name: std::any::type_name::<T>().to_string(),
-                candidates: names,
+                candidates: names.to_vec(),
             }),
         }
     }
@@ -783,11 +740,11 @@ impl ComponentContainer {
     pub fn get_component_by_name<T, S>(&self, name: S) -> Result<Arc<T>, ComponentError>
     where
         T: Any + Send + Sync + 'static,
-        S: Into<String>,
+        S: AsRef<str>,
     {
-        let name_str = name.into();
+        let name_str = name.as_ref();
 
-        if let Some(processor) = self.repository.get().and_then(|r| r.get(&name_str)) {
+        if let Some(processor) = self.repository.get().and_then(|r| r.get(name_str)) {
             let as_any = processor.as_any();
 
             if let Some(wrapper) = as_any.downcast_ref::<ComponentWrapper<T>>() {
@@ -796,19 +753,19 @@ impl ComponentContainer {
                 } else {
                     Err(ComponentError::NotInitialized {
                         type_name: std::any::type_name::<T>().to_string(),
-                        name: name_str,
+                        name: name_str.to_string(),
                     })
                 }
             } else {
                 Err(ComponentError::DowncastFailed {
                     type_name: std::any::type_name::<T>().to_string(),
-                    name: name_str,
+                    name: name_str.to_string(),
                 })
             }
         } else {
             Err(ComponentError::NotFound {
                 type_name: std::any::type_name::<T>().to_string(),
-                name: name_str,
+                name: name_str.to_string(),
             })
         }
     }
@@ -858,63 +815,44 @@ impl ComponentContainer {
 
     /// Returns a component by trait + name → `Arc<dyn Trait>`
     ///
-    /// Takes a `TraitObjectEntry` out of `trait_obj_cache` and reassembles the fat pointer from the
-    /// real dyn Trait vtable recorded at registration time plus the instance data pointer, thus
-    /// rebuilding `Arc<dyn Trait>`. The vtable is the real value computed by the compiler during the
-    /// coercion inside the accessor and shares the same origin as the cache entry (the
-    /// trait_type_id + accessor of the same registration entry).
-    ///
-    /// # Safety
-    ///
-    /// Internally uses unsafe to reassemble the disassembled fat pointer bits back into
-    /// `Arc<dyn Trait>`. Safety is guaranteed by the following invariants:
-    /// - the data pointer is created on the reading side by `Arc::into_raw` (pointing to ArcInner)
-    /// - the vtable is the real dyn Trait vtable produced by the coercion at registration time
-    ///   (`'static` read-only static data); its [drop, size, align] header slots match this concrete
-    ///   type, so `Arc::from_raw` drops correctly
+    /// Looks up the boxed `Arc<dyn Trait>` cached in `trait_obj_cache`, downcasts the `Any`
+    /// payload back to the concrete type `Arc<dyn Trait>` and clones it. The coercion from the
+    /// concrete type to `Arc<dyn Trait>` was performed by the compiler at registration time, so
+    /// the full trait object metadata is preserved inside the cached value and the whole read
+    /// path is safe.
     ///
     /// ---
     ///
     /// 按 trait + name 获取组件 → `Arc<dyn Trait>`
     ///
-    /// 从 `trait_obj_cache` 取出 `TraitObjectEntry`，用注册时记录的 dyn Trait
-    /// 真实 vtable 与实例数据指针拼回 fat pointer，重建 `Arc<dyn Trait>`。
-    /// vtable 是 accessor 内 coercion 时编译器算出的真实值，与缓存条目同源
-    /// （同一注册条目的 trait_type_id + accessor）。
-    ///
-    /// # Safety
-    ///
-    /// 内部使用 unsafe 将拆解后的 fat pointer 位重新拼回 `Arc<dyn Trait>`。
-    /// 安全性由以下不变量保证：
-    /// - data 指针由 `Arc::into_raw` 在取用侧创建（指向 ArcInner）
-    /// - vtable 是注册时 coercion 生成的 dyn Trait 真实 vtable（'static 只读静态数据），
-    ///   其 [drop, size, align] 头三槽与该具体类型一致，`Arc::from_raw` 的 drop 行为正确
+    /// 从 `trait_obj_cache` 取出装箱的 `Arc<dyn Trait>`，
+    /// 将 `Any` 载荷 safe downcast 回具体类型 `Arc<dyn Trait>` 并克隆返回。
+    /// 具体类型到 `Arc<dyn Trait>` 的 coercion 在注册期由编译器完成，
+    /// 完整的 trait object 元数据保存在缓存值内部，读取链路全程 safe。
     pub fn get_component_by_trait_and_name<Trait: Injectable + ?Sized>(
         &self,
         name: &str,
     ) -> Result<Arc<Trait>, ComponentError> {
         let trait_type_id = TypeId::of::<Trait>();
-        let cache_key = (trait_type_id, name.to_string());
 
         let entry = self
             .trait_obj_cache
             .get()
-            .and_then(|m| m.get(&cache_key))
+            .and_then(|m| m.get(&trait_type_id))
+            .and_then(|m| m.get(name))
             .ok_or_else(|| ComponentError::TraitImplNotFound {
                 trait_name: std::any::type_name::<Trait>().to_string(),
-            })?
-            .clone();
+            })?;
 
-        // 拆出 data 指针（ArcInner），与注册时记录的 dyn Trait 真实 vtable 拼回 fat pointer
-        let ptr_injectable: *const dyn Injectable = Arc::into_raw(entry.obj);
-        // SAFETY: fat pointer 位拆解（data + vtable 两段 usize），仅观察用途
-        let bits: [usize; 2] = unsafe { std::mem::transmute_copy(&ptr_injectable) };
-        // SAFETY: 拼出的 fat pointer 与编译器 upcast 产物位级相同——data 来自
-        // `Arc::into_raw`，vtable 是 coercion 生成的真实 dyn Trait vtable，满足
-        // `Arc::from_raw` 契约（head 三槽 drop/size/align 与该具体类型一致）。
-        let ptr_trait: *const Trait =
-            unsafe { std::mem::transmute_copy(&[bits[0], entry.vtable as usize]) };
-        Ok(unsafe { Arc::from_raw(ptr_trait) })
+        entry
+            .downcast_ref::<Arc<Trait>>()
+            .cloned()
+            .ok_or_else(|| ComponentError::InternalError {
+                message: format!(
+                    "Trait object cache entry for '{}' has an unexpected concrete type",
+                    std::any::type_name::<Trait>()
+                ),
+            })
     }
 
     /// Returns the unique implementation of a trait → `Arc<dyn Trait>`
@@ -939,25 +877,22 @@ impl ComponentContainer {
         &self,
     ) -> Result<Arc<Trait>, ComponentError> {
         let trait_type_id = TypeId::of::<Trait>();
-        let trait_name = std::any::type_name::<Trait>().to_string();
 
-        let names = self
-            .trait_instance_names
-            .get()
+        let trait_instance_names = self.trait_instance_names.get();
+        let names = trait_instance_names
             .and_then(|m| m.get(&trait_type_id))
-            .cloned()
-            .unwrap_or_default();
-        if names.is_empty() {
-            return Err(ComponentError::TraitImplNotFound { trait_name });
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        match names {
+            [] => Err(ComponentError::TraitImplNotFound {
+                trait_name: std::any::type_name::<Trait>().to_string(),
+            }),
+            [name] => self.get_component_by_trait_and_name::<Trait>(name),
+            _ => Err(ComponentError::AmbiguousTraitImpl {
+                trait_name: std::any::type_name::<Trait>().to_string(),
+                candidates: names.to_vec(),
+            }),
         }
-        if names.len() > 1 {
-            return Err(ComponentError::AmbiguousTraitImpl {
-                trait_name,
-                candidates: names.clone(),
-            });
-        }
-
-        self.get_component_by_trait_and_name::<Trait>(&names[0])
     }
 
     /// Returns all implementations of a trait → `Vec<Arc<dyn Trait>>`
@@ -979,23 +914,21 @@ impl ComponentContainer {
         &self,
     ) -> Result<Vec<Arc<Trait>>, ComponentError> {
         let trait_type_id = TypeId::of::<Trait>();
-        let trait_name = std::any::type_name::<Trait>().to_string();
 
-        let names = self
-            .trait_instance_names
-            .get()
+        let trait_instance_names = self.trait_instance_names.get();
+        let names = trait_instance_names
             .and_then(|m| m.get(&trait_type_id))
-            .cloned()
-            .unwrap_or_default();
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
 
-        let mut results = Vec::new();
-        for name in names.iter() {
+        let mut results = Vec::with_capacity(names.len());
+        for name in names {
             match self.get_component_by_trait_and_name::<Trait>(name) {
                 Ok(entry) => results.push(entry),
                 Err(_) => {
                     tracing::debug!(
                         "Trait '{}' instance '{}' not found in cache, skipped",
-                        trait_name,
+                        std::any::type_name::<Trait>(),
                         name
                     );
                 }

@@ -1,4 +1,4 @@
-use crate::utils::macro_build_util::combine_paths;
+use crate::utils::macro_build_util::{attr_path_ends_with, combine_paths, parse_mapping_path};
 use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::quote;
@@ -61,26 +61,33 @@ pub(crate) fn rest_controller_macro(args: TokenStream, input: TokenStream) -> To
 
             // 查找路由宏属性（只起标记作用，不移除）
             let mut route_info = None;
-            for attr in method.attrs.iter() {
-                let attr_name = attr
-                    .path()
-                    .get_ident()
-                    .map(|i| i.to_string())
-                    .unwrap_or_default();
+            for attr in &method.attrs {
+                let http_method = if attr_path_ends_with(attr, "get_mapping") {
+                    Some("get")
+                } else if attr_path_ends_with(attr, "post_mapping") {
+                    Some("post")
+                } else if attr_path_ends_with(attr, "put_mapping") {
+                    Some("put")
+                } else if attr_path_ends_with(attr, "delete_mapping") {
+                    Some("delete")
+                } else {
+                    None
+                };
 
-                match attr_name.as_str() {
-                    "get_mapping" | "post_mapping" | "put_mapping" | "delete_mapping" => {
-                        let path = parse_mapping_path(attr);
-                        let http_method = match attr_name.as_str() {
-                            "get_mapping" => "get",
-                            "post_mapping" => "post",
-                            "put_mapping" => "put",
-                            "delete_mapping" => "delete",
-                            _ => unreachable!(),
-                        };
-                        route_info = Some((http_method, path));
+                if let Some(http_method) = http_method {
+                    if route_info.is_some() {
+                        return syn::Error::new_spanned(
+                            attr,
+                            "only one mapping attribute is allowed per controller method",
+                        )
+                        .to_compile_error()
+                        .into();
                     }
-                    _ => {}
+                    let path = match parse_mapping_path(attr) {
+                        Ok(path) => path,
+                        Err(err) => return err.to_compile_error().into(),
+                    };
+                    route_info = Some((http_method, path));
                 }
             }
 
@@ -168,22 +175,24 @@ pub(crate) fn rest_controller_macro(args: TokenStream, input: TokenStream) -> To
                     }
                 };
 
-                // 生成路由注册代码
+                // 生成路由注册代码（用 const 块隔离生成的 handler 函数名，避免模块级命名冲突）
                 let route_registration = quote! {
-                    #handler_fn
+                    const _: () = {
+                        #handler_fn
 
-                    ::simple_starter_core::submit!(
-                        ::simple_starter_web::RouteFactory {
-                            router: |container: &::simple_starter_core::ComponentContainer| {
-                                ::simple_starter_web::axum::Router::new()
-                                    .route(#full_path, #router_method(#handler_fn_name))
-                                    .with_state(
-                                        container.get_component::<#controller_type>()
-                                            .expect(concat!("Failed to get ", stringify!(#controller_type), " component"))
-                                    )
-                            },
-                        }
-                    );
+                        ::simple_starter_core::submit!(
+                            ::simple_starter_web::RouteFactory {
+                                router: |container: &::simple_starter_core::ComponentContainer| {
+                                    ::simple_starter_web::axum::Router::new()
+                                        .route(#full_path, #router_method(#handler_fn_name))
+                                        .with_state(
+                                            container.get_component::<#controller_type>()
+                                                .expect(concat!("Failed to get ", stringify!(#controller_type), " component"))
+                                        )
+                                },
+                            }
+                        );
+                    };
                 };
 
                 route_handlers.push(route_registration);
@@ -199,36 +208,6 @@ pub(crate) fn rest_controller_macro(args: TokenStream, input: TokenStream) -> To
     };
 
     TokenStream::from(expanded)
-}
-
-/// Parses the path argument of a mapping macro.
-/// Supports: #[get_mapping("/path")] or #[get_mapping(path = "/path")]
-///
-/// ---
-///
-/// 解析 mapping 宏的路径参数
-/// 支持：#[get_mapping("/path")] 或 #[get_mapping(path = "/path")]
-fn parse_mapping_path(attr: &syn::Attribute) -> String {
-    if let Ok(lit) = attr.parse_args::<LitStr>() {
-        return lit.value();
-    }
-
-    let mut path = String::new();
-    let _ = attr.parse_nested_meta(|meta| {
-        if meta.path.is_ident("path") {
-            let value: LitStr = meta.value()?.parse()?;
-            path = value.value();
-            Ok(())
-        } else {
-            Ok(())
-        }
-    });
-
-    if path.is_empty() {
-        "/".to_string()
-    } else {
-        path
-    }
 }
 
 /// Tries to recognize an Axum extractor type and returns its inner type.

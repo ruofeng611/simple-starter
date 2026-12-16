@@ -2,11 +2,9 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> **Experimental status and unsafe boundaries**
+> **Experimental status**
 >
 > - This is a 0.x experimental release; the public API may change in breaking ways.
-> - Trait injection reconstructs `Arc<dyn Trait>` by recording the vtable and the data pointer at the moment of trait object coercion, which relies on the current fat-pointer layout of Rust. That layout is neither a language-standard guarantee nor a stable ABI — run the tests before upgrading the compiler.
-> - A reconstructed vtable is valid only inside the current process; it must never be persisted or passed across processes.
 
 **simple-starter** is a modular startup framework for Rust applications. It provides a mechanism built on **macros** and **dependency injection (DI)** that automatically manages component lifecycles, dependencies, configuration loading, Web route registration and security checks, so that you can focus on implementing business logic.
 

@@ -64,6 +64,19 @@ thread_local! {
     static ACTIVE_ASSEMBLY: Cell<u64> = const { Cell::new(0) };
 }
 
+/// Drop guard that restores `ACTIVE_ASSEMBLY` on normal return or panic unwind
+///
+/// ---
+///
+/// 在正常返回或 panic 展开时恢复 `ACTIVE_ASSEMBLY` 的 RAII 守卫
+struct ActiveAssemblyGuard(u64);
+
+impl Drop for ActiveAssemblyGuard {
+    fn drop(&mut self) {
+        ACTIVE_ASSEMBLY.set(self.0);
+    }
+}
+
 /// Assembly task wrapper: marks the assembly id inside the poll segment and restores it
 /// on suspend/complete
 ///
@@ -103,13 +116,11 @@ impl<F: Future> Future for AssemblyTask<F> {
         // SAFETY: 外层 AssemblyTask 已被 pin（block_on 内部处理），
         // poll 期间 `self.future` 地址不变——标准 pin 投影
         let this = unsafe { self.get_unchecked_mut() };
-        // 进入装配任务 poll 段：栈式写入（保存旧值，支持嵌套与顺序多实例）
-        let prev = ACTIVE_ASSEMBLY.replace(this.id);
+        // 进入装配任务 poll 段：栈式写入（保存旧值，支持嵌套与顺序多实例），
+        // 借助 Drop 守卫保证即使 future::poll panic 也能恢复旧值
+        let _guard = ActiveAssemblyGuard(ACTIVE_ASSEMBLY.replace(this.id));
         // SAFETY: 同上，future 在 poll 期间不被移动
-        let result = unsafe { Pin::new_unchecked(&mut this.future) }.poll(cx);
-        // 离开 poll 段（挂起或完成）：恢复旧值，此后任意读者被拒绝
-        ACTIVE_ASSEMBLY.set(prev);
-        result
+        unsafe { Pin::new_unchecked(&mut this.future) }.poll(cx)
     }
 }
 
@@ -128,4 +139,27 @@ impl<F: Future> Future for AssemblyTask<F> {
 /// 其余执行流（外部线程 / 同线程调度的其他任务）返回 `None` 安全失败。
 pub(crate) fn current_is_assembly() -> bool {
     ACTIVE_ASSEMBLY.with(|v| v.get() != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::task::{Context, Waker};
+
+    #[test]
+    fn restores_tls_slot_when_future_panics() {
+        let mut task = Box::pin(AssemblyTask::new(async {
+            assert!(current_is_assembly());
+            panic!("boom during poll");
+        }));
+
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let mut cx = Context::from_waker(Waker::noop());
+            let _ = task.as_mut().poll(&mut cx);
+        }));
+
+        assert!(result.is_err());
+        assert!(!current_is_assembly());
+    }
 }

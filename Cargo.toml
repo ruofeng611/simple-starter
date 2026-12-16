@@ -10,7 +10,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.91"
 license = "MIT OR Apache-2.0"
@@ -19,10 +19,10 @@ authors = ["dengpeng"]
 
 [workspace.dependencies]
 # 内部 crate 同时声明 version 与 path：本地按 path 解析，打包发布时 path 会被移除
-simple-starter-macro = { version = "0.2.0", path = "simple-starter-macro" }
-simple-starter-core = { version = "0.2.0", path = "simple-starter-core" }
-simple-starter-aop = { version = "0.2.0", path = "simple-starter-aop" }
-simple-starter-web = { version = "0.2.0", path = "simple-starter-web" }
+simple-starter-macro = { version = "0.3.0", path = "simple-starter-macro" }
+simple-starter-core = { version = "0.3.0", path = "simple-starter-core" }
+simple-starter-aop = { version = "0.3.0", path = "simple-starter-aop" }
+simple-starter-web = { version = "0.3.0", path = "simple-starter-web" }
 
 quote = "1.0.43"
 syn = { version = "2.0.110", features = ["full", "extra-traits"] }

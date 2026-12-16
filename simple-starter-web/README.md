@@ -2,11 +2,9 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> **Experimental status and the unsafe boundary**
+> **Experimental status**
 >
 > - This is a 0.x experimental release; the public API may change in breaking ways.
-> - Trait injection reconstructs `Arc<dyn Trait>` by recording the vtable and data pointer at the moment of trait object coercion, and it therefore relies on the current Rust fat-pointer layout. That layout is neither a language guarantee nor a stable ABI; run the test suite before upgrading the compiler.
-> - A reconstructed vtable is valid only within the current process and must never be persisted or passed across processes.
 
 `simple-starter-web` is the **Web plugin module** of simple-starter: it integrates the Axum framework, provides automatic route collection, REST controllers, a unified JSON response and listener extension points, and re-exports all Web macros.
 

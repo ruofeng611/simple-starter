@@ -2,11 +2,9 @@
 
 [English](README.md) | 简体中文
 
-> **实验性与 unsafe 边界**
+> **实验性状态**
 >
 > - 当前为 0.x 实验性版本，公开 API 可能发生破坏性变更。
-> - trait 注入通过在 trait object coercion 时记录 vtable 与数据指针来还原 `Arc<dyn Trait>`，依赖当前 Rust 的胖指针布局。该布局不是语言标准承诺，也不是稳定 ABI，升级编译器前请先运行测试。
-> - 还原出的 vtable 仅在当前进程内有效，禁止持久化或跨进程传递。
 
 `simple-starter-schedule` 是 simple-starter 框架的**定时任务插件**：用宏声明任务，由插件在启动期装配，由框架托管运行与关闭。
 
@@ -85,7 +83,7 @@ fn main() {
 | 写法 | 含义 |
 |---|---|
 | `#[cron_job("*/5 * * * * *")]` | cron 表达式：秒级六段（秒 分 时 日 月 周） |
-| `#[cron_job(every = "30s")]` | 固定间隔：整数 + `s` / `m` / `h` / `d` |
+| `#[cron_job(every = "30s")]` | 固定间隔：整数 + `ms` / `s` / `m` / `h` / `d` |
 | `#[cron_job]` | 触发规则全部来自配置 |
 
 - cron 表达式按 `[app] timezone`（缺省 `local`）的时区解释；

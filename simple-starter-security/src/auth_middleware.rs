@@ -340,7 +340,13 @@ pub struct SecurityMiddlewareState {
     pub whitelist: Whitelist,
     pub user_info_provider: Option<Arc<dyn UserInfoProvider>>,
     pub permission_checker: Arc<dyn PermissionChecker>,
-    pub resource_map: Arc<std::collections::HashMap<String, String>>, // path_pattern -> resource_id
+    /// Resource index keyed by `(path_pattern -> (HTTP_METHOD -> resource_id))`.
+    ///
+    /// ---
+    ///
+    /// 资源映射表：`path_pattern -> (HTTP_METHOD -> resource_id)`
+    pub resource_map:
+        Arc<std::collections::HashMap<String, std::collections::HashMap<String, String>>>,
     pub error_handler: Arc<dyn SecurityErrorHandler>,
     /// Whether security-related warning logs are printed.
     ///
@@ -373,11 +379,11 @@ pub async fn security_middleware(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    let method_str = req.method().as_str().to_string();
-    let path_str = req.uri().path().to_string();
-
-    // === 阶段 1: 白名单检查 ===
-    if state.whitelist.is_allowed(&method_str, &path_str) {
+    // === 阶段 1: 白名单检查（纯借用检查，零堆分配） ===
+    if state
+        .whitelist
+        .is_allowed(req.method().as_str(), req.uri().path())
+    {
         return next.run(req).await;
     }
 
@@ -433,14 +439,14 @@ pub async fn security_middleware(
     }
 
     // === 阶段 5: 权限检查 ===
-    let pattern = match matched_path {
-        Some(mp) => mp.as_str().to_string(),
+    let pattern = match matched_path.as_ref() {
+        Some(mp) => mp.as_str(),
         None => {
             if state.log_warn {
                 tracing::warn!(
                     "SecurityPlugin: MatchedPath not available for {} {}",
-                    method_str,
-                    path_str
+                    parts.method.as_str(),
+                    parts.uri.path()
                 );
             }
             return state
@@ -450,12 +456,18 @@ pub async fn security_middleware(
         }
     };
 
-    let resource_id = match state.resource_map.get(&pattern) {
-        Some(id) => id.clone(),
+    let method_str = parts.method.as_str();
+    let resource_id = match state
+        .resource_map
+        .get(pattern)
+        .and_then(|methods| methods.get(method_str))
+    {
+        Some(id) => id.as_str(),
         None => {
             if state.log_warn {
                 tracing::warn!(
-                    "SecurityPlugin: No resource registered for path pattern '{}'",
+                    "SecurityPlugin: No resource registered for {} '{}'",
+                    method_str,
                     pattern
                 );
             }
@@ -464,17 +476,14 @@ pub async fn security_middleware(
                 .forbidden(
                     &parts,
                     &SecurityError::ResourceNotFound {
-                        pattern: pattern.clone(),
+                        pattern: pattern.to_string(),
                     },
                 )
                 .await;
         }
     };
 
-    let allowed = state
-        .permission_checker
-        .check(&user_ctx, &resource_id)
-        .await;
+    let allowed = state.permission_checker.check(&user_ctx, resource_id).await;
 
     if !allowed {
         if state.log_warn {
@@ -490,7 +499,7 @@ pub async fn security_middleware(
                 &parts,
                 &SecurityError::PermissionDenied {
                     user_id: user_ctx.user_id.clone(),
-                    resource_id,
+                    resource_id: resource_id.to_string(),
                 },
             )
             .await;

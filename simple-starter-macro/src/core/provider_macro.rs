@@ -1,7 +1,5 @@
 use crate::utils::macro_build_util::{
-    get_arc_inner_type, get_dyn_trait_in_arc, get_dyn_trait_in_vec_arc, get_result_inner_type,
-    get_short_type_name_from_type, is_arc_dyn_trait, is_vec_arc_dyn_trait, parse_and_strip_inject,
-    trait_object_to_type,
+    get_result_inner_type, get_short_type_name_from_type, parse_and_strip_inject, resolve_injection,
 };
 use proc_macro::TokenStream;
 use proc_macro2::Span;
@@ -15,6 +13,9 @@ use syn::{FnArg, Ident, ItemFn, LitStr, ReturnType, parse_macro_input, spanned::
 /// Turns a function into a component factory. It suits scenarios where `#[component]` cannot be
 /// added to a struct (such as third-party library types).
 /// Function parameters are handled as dependency injection automatically.
+/// Both synchronous and asynchronous functions are supported. The return type may be
+/// `Result<T, E>` / `anyhow::Result<T>` (the inner `T` is extracted as the component type and the
+/// error is propagated with `?`), or the component type `T` directly.
 ///
 /// # Arguments
 /// - `name`: the component name (optional).
@@ -31,6 +32,8 @@ use syn::{FnArg, Ident, ItemFn, LitStr, ReturnType, parse_macro_input, spanned::
 /// # 功能
 /// 将一个函数转换为组件工厂。适用于无法给结构体添加 `#[component]` 的场景（如第三方库类型）。
 /// 函数参数会被自动处理为依赖注入。
+/// 支持同步与异步函数；返回值可以是 `Result<T, E>` / `anyhow::Result<T>`
+/// （自动提取内部类型 `T` 作为组件类型，错误经 `?` 向上传播），也可以直接返回组件类型 `T`。
 ///
 /// # 参数
 /// - `name`: 组件名称（可选）。
@@ -61,10 +64,11 @@ pub(crate) fn provider_macro(args: TokenStream, input: TokenStream) -> TokenStre
         }
     };
 
-    // 尝试剥离 Result<T> 获取内部的 T。
-    let component_type = get_result_inner_type(&fn_return_type)
-        .cloned()
-        .unwrap_or(fn_return_type.clone());
+    // 尝试剥离 Result<T> 获取内部组件类型 T；未包裹 Result 时直接使用返回类型 T。
+    let result_inner_type = get_result_inner_type(&fn_return_type).cloned();
+    let returns_result = result_inner_type.is_some();
+    let component_type = result_inner_type.unwrap_or_else(|| fn_return_type.clone());
+    let is_async = func.sig.asyncness.is_some();
 
     // 确定组件名称 (使用剥离后的类型 T)
     let final_component_name = match component_name {
@@ -91,75 +95,31 @@ pub(crate) fn provider_macro(args: TokenStream, input: TokenStream) -> TokenStre
             }
             FnArg::Typed(pat_type) => {
                 // 处理参数上的 #[inject]（provider 参数默认全部注入，标记仅作声明）
-                let (_, inject_name) = parse_and_strip_inject(&mut pat_type.attrs);
+                let (_, inject_name) = match parse_and_strip_inject(&mut pat_type.attrs) {
+                    Ok(parsed) => parsed,
+                    Err(err) => return err.to_compile_error().into(),
+                };
 
                 let arg_var_name = Ident::new(&format!("arg_{}", i), Span::call_site());
 
-                // 根据参数类型选择注入策略
-                if is_vec_arc_dyn_trait(&pat_type.ty) {
-                    // Vec<Arc<dyn Trait>>：收集全部实现，无法按名收窄
-                    if inject_name.is_some() {
-                        return syn::Error::new(
-                            pat_type.span(),
-                            "#[inject(name = ...)] is not supported on Vec<Arc<dyn Trait>>: collecting all implementations cannot be narrowed by name",
-                        )
-                        .to_compile_error()
-                        .into();
-                    }
-                    let trait_obj = get_dyn_trait_in_vec_arc(&pat_type.ty).unwrap();
-                    let trait_type = trait_object_to_type(trait_obj);
-                    trait_dependency_type_ids
-                        .push(quote! { ::std::any::TypeId::of::<#trait_type>() });
-                    arg_preparations.push(quote! {
-                        let #arg_var_name = container.get_components_by_trait::<#trait_type>()?;
-                    });
-                } else if is_arc_dyn_trait(&pat_type.ty) {
-                    // Arc<dyn Trait>
-                    let trait_obj = get_dyn_trait_in_arc(&pat_type.ty).unwrap();
-                    let trait_type = trait_object_to_type(trait_obj);
-
-                    if let Some(name) = inject_name {
-                        // 按名称注入：依赖明确，直接加名称即可，
-                        // 不需要 trait TypeId 依赖（避免对其他无关实现建立虚假依赖边）
-                        dependencies_names.push(name.clone());
-                        arg_preparations.push(quote! {
-                            let #arg_var_name = container.get_component_by_trait_and_name::<#trait_type>(#name)?;
-                        });
-                    } else {
-                        // 按 trait 注入：依赖所有实现，通过 TypeId 解析
-                        trait_dependency_type_ids
-                            .push(quote! { ::std::any::TypeId::of::<#trait_type>() });
-                        arg_preparations.push(quote! {
-                            let #arg_var_name = container.get_component_by_trait::<#trait_type>()?;
-                        });
-                    }
-                } else {
-                    // 普通 Arc<T>
-                    let inner_type = get_arc_inner_type(&pat_type.ty).ok_or_else(|| {
-                        syn::Error::new(
-                            pat_type.ty.span(),
-                            "Component provider arguments must be of type Arc<T>, Arc<dyn Trait>, or Vec<Arc<dyn Trait>>",
-                        )
-                    });
-
-                    let inner_type = match inner_type {
-                        Ok(t) => t,
-                        Err(e) => return e.to_compile_error().into(),
+                let resolved =
+                    match resolve_injection(&pat_type.ty, inject_name, "provider argument") {
+                        Ok(resolved) => resolved,
+                        Err(err) => return err.to_compile_error().into(),
                     };
-
-                    if let Some(name) = inject_name {
-                        dependencies_names.push(name.clone());
-                        arg_preparations.push(quote! {
-                            let #arg_var_name = container.get_component_by_name::<#inner_type, _>(#name)?;
-                        });
-                    } else {
-                        type_dependency_type_ids
-                            .push(quote! { ::std::any::TypeId::of::<#inner_type>() });
-                        arg_preparations.push(quote! {
-                            let #arg_var_name = container.get_component::<#inner_type>()?;
-                        });
-                    }
+                if let Some(name) = resolved.dependency_name {
+                    dependencies_names.push(name);
                 }
+                if let Some(dependency) = resolved.trait_dependency {
+                    trait_dependency_type_ids.push(dependency);
+                }
+                if let Some(dependency) = resolved.type_dependency {
+                    type_dependency_type_ids.push(dependency);
+                }
+                let retrieval = resolved.retrieval;
+                arg_preparations.push(quote! {
+                    let #arg_var_name = #retrieval;
+                });
 
                 call_args.push(arg_var_name);
             }
@@ -169,6 +129,21 @@ pub(crate) fn provider_macro(args: TokenStream, input: TokenStream) -> TokenStre
     // 4. 生成 Wrapper 构造逻辑
     let func_name = &func.sig.ident;
 
+    // 按函数同步/异步与返回类型是否包裹 Result 生成对应调用表达式：
+    // - async fn: 先 `.await`；同步 fn: 直接调用
+    // - Result<T, E>: 再 `?` 传播错误；直接返回 T: 不再 `?`
+    let provider_call = quote! { #func_name(#(#call_args),*) };
+    let provider_call = if is_async {
+        quote! { #provider_call.await }
+    } else {
+        provider_call
+    };
+    let provider_call = if returns_result {
+        quote! { #provider_call? }
+    } else {
+        provider_call
+    };
+
     // Create Fn: 包装原函数调用（接收容器与全局配置，注入参数经容器解析）
     let create_fn_impl = quote! {
         Box::new(move |container: std::sync::Arc<::simple_starter_core::ComponentContainer>, _config: std::sync::Arc<::simple_starter_core::toml::Value>| -> ::simple_starter_core::BoxFuture<::simple_starter_core::anyhow::Result<#component_type>> {
@@ -176,7 +151,7 @@ pub(crate) fn provider_macro(args: TokenStream, input: TokenStream) -> TokenStre
                 // 先准备所有参数
                 #(#arg_preparations)*
                 // 调用原 Provider 函数
-                let instance = #func_name(#(#call_args),*).await?;
+                let instance = #provider_call;
                 Ok(instance)
             })
         })

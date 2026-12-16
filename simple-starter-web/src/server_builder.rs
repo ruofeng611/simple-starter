@@ -116,9 +116,7 @@ pub(crate) async fn build_and_serve(
         })?;
 
     // 监听器工厂由 WebPlugin 在收尾期从组件仓库获取后注入（默认直连绑定或用户覆盖实现）
-    let factory = registry
-        .take_listener_factory()
-        .context("TcpListenerFactory component not registered")?;
+    let factory = registry.take_listener_factory();
     let listener = factory.bind(&web_config.binding, web_config.port).await?;
 
     let scheme = registry.server_scheme();

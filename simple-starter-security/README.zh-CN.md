@@ -2,11 +2,9 @@
 
 [English](README.md) | 简体中文
 
-> **实验性与 unsafe 边界**
+> **实验性状态**
 >
 > - 当前为 0.x 实验性版本，公开 API 可能发生破坏性变更。
-> - trait 注入通过在 trait object coercion 时记录 vtable 与数据指针来还原 `Arc<dyn Trait>`，依赖当前 Rust 的胖指针布局。该布局不是语言标准承诺，也不是稳定 ABI，升级编译器前请先运行测试。
-> - 还原出的 vtable 仅在当前进程内有效，禁止持久化或跨进程传递。
 
 `simple-starter-security` 是 simple-starter 的**安全插件模块**：提供编译期资源收集、运行时白名单放行、用户认证与权限校验能力，以 Axum 中间件形式集成到 Web 服务，并重导出全部安全宏。
 
@@ -16,8 +14,8 @@
 
 安全资源（接口的权限元数据）在**编译期**通过 `inventory` 静态收集：
 
-1. `#[security]` / `#[security_controller]` + `#[security_resource]` 宏展开为 `ResourceEntry`（`path_pattern` + `resource_id` + `resource_name` + 模块信息）并 `submit!` 注册。
-2. `SecurityPlugin::components_ready` 阶段遍历 inventory 收集全部条目，构建 `path_pattern -> resource_id` 映射表（运行时校验路径唯一性）。
+1. `#[security]` / `#[security_controller]` + `#[security_resource]` 宏展开为 `ResourceEntry`（`method` + `path_pattern` + `resource_id` + `resource_name` + 模块信息）并 `submit!` 注册。
+2. `SecurityPlugin::components_ready` 阶段遍历 inventory 收集全部条目，构建 `path_pattern -> (HTTP_METHOD -> resource_id)` 映射表（运行时校验 `(method, path_pattern)` 唯一性）。
 3. 运行期权限校验时，Axum `MatchedPath` 提供实际匹配的路由模式，直接查表得到 `resource_id`，零反射开销。
 
 ### 2. 中间件执行流程
@@ -69,7 +67,7 @@ fn main() {
 | 方法 | 说明 |
 |---|---|
 | `new()` | 创建插件 |
-| `add_whitelist(method, path)` | 添加白名单：`method` 为 `None` 匹配所有方法；`path` 以 `/*` 结尾为前缀匹配，否则精确匹配 |
+| `add_whitelist(method, path)` | 添加白名单：`method` 为 `None` 匹配所有方法；`path` 以 `/*` 结尾时按路径段边界前缀匹配（`/public/*` 匹配 `/public` 与 `/public/...`，不匹配 `/public_secret`），否则精确匹配 |
 | `collect_resources()` | 静态方法，获取编译期收集的全部 `ResourceEntry`（任意时刻可调用） |
 
 ### 2. 安全宏

@@ -1,10 +1,8 @@
 //! # Scheduled Job Plugin
 //!
-//! > **Experimental status and unsafe boundaries**
+//! > **Experimental status**
 //! >
 //! > - This is an experimental 0.x release; the public API may change in breaking ways.
-//! > - Trait injection relies on the current Rust fat-pointer layout (not a language guarantee, nor a stable ABI); run the test suite before upgrading the compiler.
-//! > - The recovered vtable is valid only inside the current process; never persist it or pass it across processes.
 //!
 //! Registers scheduled jobs declaratively and drives them autonomously:
 //!
@@ -35,11 +33,9 @@
 //!
 //! # 定时任务插件
 //!
-//! > **实验性与 unsafe 边界**
+//! > **实验性状态**
 //! >
 //! > - 当前为 0.x 实验性版本，公开 API 可能发生破坏性变更。
-//! > - trait 注入依赖当前 Rust 的胖指针布局（非语言标准承诺，也不是稳定 ABI），升级编译器前请先运行测试。
-//! > - 还原出的 vtable 仅在当前进程内有效，禁止持久化或跨进程传递。
 //!
 //! 以声明式方式注册定时任务并自主调度：
 //!

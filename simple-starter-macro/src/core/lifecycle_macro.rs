@@ -8,8 +8,9 @@ use syn::spanned::Spanned;
 /// Verifies that the trait of the impl block is named `ComponentLifecycle`, then generates
 /// `LifecycleRegistration` and submits it to inventory: the accessor safely downcasts the
 /// type-erased component instance to the concrete type and then coerces it forward into
-/// `Arc<dyn ComponentLifecycle>` (isomorphic to the accessor of `#[injectable]`, except that it
-/// returns the trait object directly and needs no vtable disassembly).
+/// `Arc<dyn ComponentLifecycle>` (it follows the same safe pattern as the accessor of
+/// `#[injectable]`, except that it returns the trait object directly instead of boxing it into a
+/// cache).
 ///
 /// The assembly process relies on this to discover container-level lifecycle participants:
 /// after every bean has completed injection and initialization, `after_all_ready` runs in
@@ -23,7 +24,7 @@ use syn::spanned::Spanned;
 /// 验证 impl 的 trait 名为 `ComponentLifecycle`，生成 `LifecycleRegistration`
 /// 提交到 inventory：accessor 将类型擦除的组件实例 safe downcast 到具体类型
 /// 后正向 coercion 为 `Arc<dyn ComponentLifecycle>`（与 `#[injectable]` 的
-/// accessor 同构，但直接返回 trait object，无需 vtable 拆解）。
+/// accessor 采用相同的安全模式，但直接返回 trait object，不装箱入缓存）。
 ///
 /// 装配流程据此发现容器级周期参与者：全部 bean 完成注入与初始化后按创建
 /// 顺序执行 `after_all_ready`，全部 bean 准备销毁之前按逆序批次执行
@@ -60,12 +61,17 @@ pub(crate) fn lifecycle_on_impl(
             ::simple_starter_core::LifecycleRegistration {
                 impl_type_id: ::std::any::TypeId::of::<#impl_type>(),
                 accessor: |arc_any: ::std::sync::Arc<dyn ::std::any::Any + Send + Sync>|
-                    -> ::std::option::Option<::std::sync::Arc<dyn ::simple_starter_core::ComponentLifecycle>>
+                    -> ::std::sync::Arc<dyn ::simple_starter_core::ComponentLifecycle>
                 {
-                    let arc: ::std::sync::Arc<#impl_type> = arc_any.downcast::<#impl_type>().ok()?;
-                    ::std::option::Option::Some(
-                        arc as ::std::sync::Arc<dyn ::simple_starter_core::ComponentLifecycle>
-                    )
+                    let arc: ::std::sync::Arc<#impl_type> = arc_any
+                        .downcast::<#impl_type>()
+                        .unwrap_or_else(|_| {
+                            ::std::panic!(
+                                "Component instance type mismatch while resolving ComponentLifecycle for '{}'",
+                                ::std::any::type_name::<#impl_type>()
+                            )
+                        });
+                    arc as ::std::sync::Arc<dyn ::simple_starter_core::ComponentLifecycle>
                 },
             }
         }

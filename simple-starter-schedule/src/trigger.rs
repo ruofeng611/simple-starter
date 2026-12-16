@@ -109,15 +109,21 @@ impl Schedule {
 
 /// Parses a fixed interval.
 ///
-/// Accepts an integer with an `s` / `m` / `h` / `d` suffix, such as `"30s"`, `"5m"`, `"2h"`.
+/// Accepts an integer with an `ms` / `s` / `m` / `h` / `d` suffix, such as `"500ms"`, `"30s"`, `"5m"`, `"2h"`.
 ///
 /// ---
 ///
 /// 解析固定间隔
 ///
-/// 支持 `s` / `m` / `h` / `d` 后缀的整数写法，如 `"30s"`、`"5m"`、`"2h"`。
+/// 支持 `ms` / `s` / `m` / `h` / `d` 后缀的整数写法，如 `"500ms"`、`"30s"`、`"5m"`、`"2h"`。
 fn parse_interval(text: &str) -> anyhow::Result<TimeDelta> {
     let text = text.trim();
+    if let Some(value) = text.strip_suffix("ms") {
+        let millis = parse_positive_integer(value)?;
+        return TimeDelta::try_milliseconds(millis)
+            .ok_or_else(|| anyhow::anyhow!("interval is too large"));
+    }
+
     let (value, unit_seconds) = if let Some(value) = text.strip_suffix('s') {
         (value, 1_i64)
     } else if let Some(value) = text.strip_suffix('m') {
@@ -127,19 +133,30 @@ fn parse_interval(text: &str) -> anyhow::Result<TimeDelta> {
     } else if let Some(value) = text.strip_suffix('d') {
         (value, 86_400)
     } else {
-        anyhow::bail!("expected `<n>s`, `<n>m`, `<n>h` or `<n>d`, e.g. \"30s\"");
+        anyhow::bail!(
+            "expected `<n>ms`, `<n>s`, `<n>m`, `<n>h` or `<n>d`, e.g. \"500ms\" or \"30s\""
+        );
     };
 
-    let value: i64 = value
-        .trim()
-        .parse()
-        .map_err(|_| anyhow::anyhow!("expected an integer before the unit, got '{value}'"))?;
-    if value <= 0 {
-        anyhow::bail!("interval must be greater than zero, got {value}");
-    }
-
+    let value = parse_positive_integer(value)?;
     let seconds = value
         .checked_mul(unit_seconds)
         .ok_or_else(|| anyhow::anyhow!("interval is too large"))?;
     TimeDelta::try_seconds(seconds).ok_or_else(|| anyhow::anyhow!("interval is too large"))
+}
+
+/// Parses a positive integer interval value.
+///
+/// ---
+///
+/// 解析正整数间隔值。
+fn parse_positive_integer(text: &str) -> anyhow::Result<i64> {
+    let text = text.trim();
+    let value: i64 = text
+        .parse()
+        .map_err(|_| anyhow::anyhow!("expected an integer before the unit, got '{text}'"))?;
+    if value <= 0 {
+        anyhow::bail!("interval must be greater than zero, got {value}");
+    }
+    Ok(value)
 }

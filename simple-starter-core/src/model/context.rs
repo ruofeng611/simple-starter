@@ -146,17 +146,17 @@ impl AppContext {
     /// Returns the application-wide timezone offset (shared by log timestamps and scheduled job
     /// trigger calculations)
     ///
-    /// Available only after `Application::run()` has resolved the timezone; calling it earlier
-    /// panics (fail-fast).
+    /// Available only after `Application::run()` / `try_run()` has resolved the timezone; calling it
+    /// earlier panics (fail-fast).
     ///
     /// ---
     ///
     /// 获取应用通用时区偏移（日志时间戳与定时任务触发计算共用）
     ///
-    /// 仅在 `Application::run()` 解析时区后可用；在此之前调用 panic（fail-fast）。
+    /// 仅在 `Application::run()` / `try_run()` 解析时区后可用；在此之前调用 panic（fail-fast）。
     pub fn app_offset(&self) -> UtcOffset {
         self.app_offset.get().copied().log_expect(
-            "Application timezone not initialized. Ensure Application::run() is called.",
+            "Application timezone not initialized. Ensure Application::run() or try_run() is called.",
         )
     }
 
@@ -173,17 +173,17 @@ impl AppContext {
     /// Returns a reference to the merged global configuration (Arc, cheap to clone into background
     /// tasks)
     ///
-    /// Available only after `run()` has finished loading the configuration; calling it earlier panics
-    /// (fail-fast).
+    /// Available only after `run()` / `try_run()` has finished loading the configuration; calling it
+    /// earlier panics (fail-fast).
     ///
     /// ---
     ///
     /// 获取合并后的全局配置引用（Arc，可廉价 clone 传入后台任务）
     ///
-    /// 仅在 `run()` 配置加载完成后可用；在此之前调用 panic（fail-fast）。
+    /// 仅在 `run()` / `try_run()` 配置加载完成后可用；在此之前调用 panic（fail-fast）。
     pub fn config(&self) -> &Arc<Value> {
         self.config.get().log_expect(
-            "Global configuration not initialized. Ensure Application::run() is called.",
+            "Global configuration not initialized. Ensure Application::run() or try_run() is called.",
         )
     }
 

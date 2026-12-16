@@ -24,6 +24,41 @@ impl HelloController {
     }
 }
 
+#[component]
+struct QualifiedController;
+
+#[rest_controller("/q")]
+impl QualifiedController {
+    #[simple_starter_web::get_mapping("/pong")]
+    pub async fn pong(&self) -> String {
+        "qualified-ok".to_string()
+    }
+}
+
+// 两个类型名按原 to_snake_case 规则都会得到 `httpserver`；生成的 handler 名必须彼此隔离
+#[component]
+struct Httpserver;
+
+#[rest_controller("/a")]
+impl Httpserver {
+    #[get_mapping("/ping")]
+    pub async fn ping(&self) -> String {
+        "a-pong".to_string()
+    }
+}
+
+#[component]
+#[allow(clippy::upper_case_acronyms)]
+struct HTTPServer;
+
+#[rest_controller("/b")]
+impl HTTPServer {
+    #[get_mapping("/ping")]
+    pub async fn ping(&self) -> String {
+        "b-pong".to_string()
+    }
+}
+
 fn free_port() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.local_addr().unwrap().port()
@@ -88,11 +123,25 @@ fn serves_collected_and_manual_routes_under_base_path() {
             let collected = http_get(port, "/api/hello/world");
             let outside = http_get(port, "/hello/world");
             let manual = http_get(port, "/api/manual");
+            let qualified = http_get(port, "/api/q/pong");
+            let first_collision = http_get(port, "/api/a/ping");
+            let second_collision = http_get(port, "/api/b/ping");
 
             let mut responses = RESPONSES.lock().unwrap();
             responses.push(("collected".to_string(), collected.0, collected.1));
             responses.push(("outside".to_string(), outside.0, outside.1));
             responses.push(("manual".to_string(), manual.0, manual.1));
+            responses.push(("qualified".to_string(), qualified.0, qualified.1));
+            responses.push((
+                "first_collision".to_string(),
+                first_collision.0,
+                first_collision.1,
+            ));
+            responses.push((
+                "second_collision".to_string(),
+                second_collision.0,
+                second_collision.1,
+            ));
             drop(responses);
 
             drop(app);
@@ -122,5 +171,35 @@ fn serves_collected_and_manual_routes_under_base_path() {
     assert!(
         manual_body.contains("manual-ok"),
         "手动路由响应错误: {manual_body}"
+    );
+
+    let (_, qualified_status, qualified_body) = find("qualified");
+    assert_eq!(
+        *qualified_status, 200,
+        "限定路径属性应被 rest_controller 识别: {qualified_body}"
+    );
+    assert!(
+        qualified_body.contains("qualified-ok"),
+        "限定路径路由响应错误: {qualified_body}"
+    );
+
+    let (_, first_status, first_body) = find("first_collision");
+    assert_eq!(
+        *first_status, 200,
+        "第一个 controller 路由应可访问: {first_body}"
+    );
+    assert!(
+        first_body.contains("a-pong"),
+        "第一个 controller 响应错误: {first_body}"
+    );
+
+    let (_, second_status, second_body) = find("second_collision");
+    assert_eq!(
+        *second_status, 200,
+        "第二个 controller 路由应可访问: {second_body}"
+    );
+    assert!(
+        second_body.contains("b-pong"),
+        "第二个 controller 响应错误: {second_body}"
     );
 }

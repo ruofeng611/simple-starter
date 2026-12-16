@@ -1,12 +1,14 @@
+use crate::BoxFuture;
 use crate::loaders::config_loader::global_config_load;
 use crate::model::component::DefinitionTransformerRegistry;
-use crate::model::context::global_context::{clear_config_snapshot, install_config_snapshot};
+use crate::model::context::global_context::{
+    clear_config_snapshot, clear_container_snapshot, install_config_snapshot,
+};
 use crate::model::context::{AppContext, TaskSpawnsFactory};
 use crate::model::plugin::Plugin;
 use crate::utils::assembly_guard::AssemblyTask;
 use crate::utils::core_util::get_config_to_struct;
 use crate::utils::inner_util::{find_cycle_path, merge_toml_values};
-use crate::{BoxFuture, ComponentProcessorFactory};
 use anyhow::{Context, anyhow};
 use serde::Deserialize;
 use std::collections::{HashMap, VecDeque};
@@ -566,36 +568,30 @@ impl Application {
         self
     }
 
-    /// Runs the application
+    /// Runs the application and returns startup errors to the caller
     ///
-    /// Covers the complete initialization and lifecycle management.
+    /// Covers the complete initialization and lifecycle management. Returns `Err` when configuration loading,
+    /// logging initialization, runtime initialization, plugin assembly or startup hooks fail; partially initialized
+    /// resources are still cleaned up by the `Drop` shutdown path. Prefer this entry point in CLI programs that need
+    /// to return a non-zero exit code or in integration tests that assert startup failures.
     ///
     /// ---
     ///
-    /// 运行应用程序
+    /// 运行应用程序并向上返回启动错误
     ///
-    /// 包含完整的初始化和生命周期管理。
-    pub fn run(mut self) {
+    /// 包含完整的初始化和生命周期管理。配置加载、日志初始化、运行时初始化、插件装配或启动钩子失败时返回 `Err`；
+    /// 已部分初始化的资源仍由 `Drop` 关闭流程清理。CLI 程序需要返回非零退出码、集成测试需要断言启动失败时优先使用此入口。
+    pub fn try_run(mut self) -> anyhow::Result<()> {
         // 1. 加载全局配置并写入应用上下文
-        let merged_config = match global_config_load(self.get_merged_default_config()) {
-            Ok(config) => config,
-            Err(e) => {
-                eprintln!("FATAL: Configuration Load Failed: {:?}", e);
-                return;
-            }
-        };
-        if self.context.set_config(Arc::new(merged_config)).is_err() {
-            eprintln!("FATAL: Failed to set global config (already initialized)");
-            return;
-        }
+        let (merged_config, config_files) = global_config_load(self.get_merged_default_config())
+            .context("Configuration load failed")?;
+        self.context
+            .set_config(Arc::new(merged_config))
+            .map_err(|_| anyhow!("Failed to set global config (already initialized)"))?;
+
         // 2. 读取应用基础配置（含通用时区、全局快照开关）
-        let app_config: AppConfig = match get_config_to_struct(self.context.config(), "app") {
-            Ok(config) => config,
-            Err(e) => {
-                eprintln!("FATAL: Failed to read app config: {:?}", e);
-                return;
-            }
-        };
+        let app_config: AppConfig = get_config_to_struct(self.context.config(), "app")
+            .context("Failed to read app config")?;
 
         // 全局快照缺省不安装：需要 `app_config` / `app_container` 时在 `[app]` 显式开启
         let config_snapshot_installed = app_config.global_snapshot_enabled();
@@ -606,14 +602,21 @@ impl Application {
         }
 
         // 3. 初始化 Tracing 日志系统（时间戳时区取自应用通用时区）
-        if let Err(e) = self.init_tracing(&app_config) {
-            eprintln!("FATAL: Tracing Init Failed: {:?}", e);
-            return;
-        }
+        self.init_tracing(&app_config)
+            .context("Tracing init failed")?;
 
         // 安装回执须在日志系统就绪后补记：安装点在日志初始化之前，此时尚无订阅者
         if config_snapshot_installed {
             info!("Global config snapshot installed: [app_config]");
+        }
+
+        // 配置来源日志须在日志系统就绪后补记：配置加载早于日志初始化，此时才能落盘/输出
+        if config_files.is_empty() {
+            debug!("No user configuration file found (application.toml / profile)");
+        } else {
+            for path in &config_files {
+                info!("Loaded configuration file: {}", path.display());
+            }
         }
 
         // 4. 打印关键配置信息
@@ -624,17 +627,12 @@ impl Application {
         }
 
         // 5. 初始化 Tokio 运行时
-        if let Err(e) = self.init_runtime() {
-            error!("Failed to initialize tokio runtime: {:?}", e);
-            return;
-        }
+        self.init_runtime()
+            .context("Failed to initialize tokio runtime")?;
 
         // 6. 执行启动方法
-        if let Err(e) = self.start(app_config.global_snapshot_enabled()) {
-            error!("Failed to start application: {:?}", e);
-            // 已创建的资源由 Drop 兑底清理（见 Drop 实现）
-            return;
-        }
+        self.start(app_config.global_snapshot_enabled())
+            .context("Failed to start application")?;
 
         // 7. 启动运行阶段
         let cancel_token = CancellationToken::new();
@@ -676,6 +674,24 @@ impl Application {
                     shutdown_signal(),
                 ));
             // 核心任务结束后，由 Drop 兑底执行清理（见 Drop 实现）
+        }
+
+        Ok(())
+    }
+
+    /// Runs the application, printing startup errors to stderr
+    ///
+    /// Thin wrapper around [`try_run`](Self::try_run): on startup failure it prints the error chain to stderr and
+    /// returns, relying on `Drop` to clean up partially initialized resources.
+    ///
+    /// ---
+    ///
+    /// 运行应用程序，启动失败时向 stderr 打印错误
+    ///
+    /// [`try_run`](Self::try_run) 的薄包装：启动失败时把错误链打印到标准错误后返回，由 `Drop` 负责清理已部分初始化的资源。
+    pub fn run(self) {
+        if let Err(err) = self.try_run() {
+            eprintln!("FATAL: {err:?}");
         }
     }
 
@@ -1020,12 +1036,7 @@ impl Application {
             self.sort_plugins_by_dependency()?;
         }
 
-        // 2. 判断是否有 inventory 组件
-        let has_inventory_components = inventory::iter::<ComponentProcessorFactory>
-            .into_iter()
-            .next()
-            .is_some();
-
+        // 2. 取走装配期定义转换器注册表并加载组件（即使无 inventory 组件，转换器仍可能动态生成组件）
         let mut plugins = std::mem::take(&mut self.plugins);
         let mut startup_hooks = std::mem::take(&mut self.startup_hooks);
         let rt = self.tokio_runtime.take().unwrap();
@@ -1034,35 +1045,36 @@ impl Application {
         // 装配任务 poll 段守卫：装配期（组件 create/init 的 FreezeCell 读写）
         // 仅装配任务自身可读未定型数据，外部并发读（含 spawn 的同线程任务）
         // 被运行时拒绝（返回 None）；读闸门随 poll 段自动开关
-        let result = rt.block_on(AssemblyTask::new(async move {
-            // 核心作为默认提供方：装配期开始前预置空的定义转换器注册表，插件在 assemble 中注册转换器
-            let _ = app
-                .context
-                .extensions_mut()
-                .insert(DefinitionTransformerRegistry::default());
+        let (result, mut plugins, assembled_count) = rt.block_on(AssemblyTask::new(async move {
+            let mut assembled_count = 0usize;
+            let outcome: anyhow::Result<()> = async {
+                // 核心作为默认提供方：装配期开始前预置空的定义转换器注册表，插件在 assemble 中注册转换器
+                let _ = app
+                    .context
+                    .extensions_mut()
+                    .insert(DefinitionTransformerRegistry::default());
 
-            // 3. 插件 assemble（装配期：只授予扩展存储，装配扩展注册表）
-            for plugin in plugins.iter_mut() {
-                let extensions = app.context.extensions_mut();
-                match plugin.assemble(extensions).await {
-                    Ok(_) => {
-                        if plugin.should_log() {
-                            info!("Plugin assembled: [{}]", plugin.name());
+                // 3. 插件 assemble（装配期：只授予扩展存储，装配扩展注册表）
+                for plugin in plugins.iter_mut() {
+                    let extensions = app.context.extensions_mut();
+                    match plugin.assemble(extensions).await {
+                        Ok(_) => {
+                            assembled_count += 1;
+                            if plugin.should_log() {
+                                info!("Plugin assembled: [{}]", plugin.name());
+                            }
+                        }
+                        Err(e) => {
+                            return Err(anyhow!(
+                                "Plugin '{}' assemble failed: {:?}",
+                                plugin.name(),
+                                e
+                            ));
                         }
                     }
-                    Err(e) => {
-                        return Err(anyhow!(
-                            "Plugin '{}' assemble failed: {:?}",
-                            plugin.name(),
-                            e
-                        ));
-                    }
                 }
-            }
 
-            // 4. 组件加载 (Inventory 模式)：容器加载组件并完成全部生命周期阶段
-            if has_inventory_components {
-                // 装配期已结束：取走注册表即关闭注册窗口，后续阶段再注册会显式失败
+                // 4. 组件加载：取走注册表即关闭注册窗口，应用定义转换器并完成组件创建与初始化
                 let transformers = app
                     .context
                     .extensions_mut()
@@ -1077,70 +1089,70 @@ impl Application {
                 {
                     return Err(anyhow!("Component repository load failed: {:?}", e));
                 }
-            }
 
-            // 5. 插件 components_ready（组件就绪期：获取组件、注入协作结构）
-            for plugin in plugins.iter_mut() {
-                let ctx = &mut app.context;
-                match plugin.components_ready(ctx).await {
-                    Ok(_) => {
-                        if plugin.should_log() {
-                            info!("Plugin components ready: [{}]", plugin.name());
+                // 5. 插件 components_ready（组件就绪期：获取组件、注入协作结构）
+                for plugin in plugins.iter_mut() {
+                    let ctx = &mut app.context;
+                    match plugin.components_ready(ctx).await {
+                        Ok(_) => {
+                            if plugin.should_log() {
+                                info!("Plugin components ready: [{}]", plugin.name());
+                            }
+                        }
+                        Err(e) => {
+                            return Err(anyhow!(
+                                "Plugin '{}' components_ready failed: {:?}",
+                                plugin.name(),
+                                e
+                            ));
                         }
                     }
-                    Err(e) => {
-                        return Err(anyhow!(
-                            "Plugin '{}' components_ready failed: {:?}",
-                            plugin.name(),
-                            e
-                        ));
-                    }
                 }
-            }
 
-            // 6. 插件 finalize（收尾期：消费注册表、构建并启动服务）
-            for plugin in plugins.iter_mut() {
-                let ctx = &mut app.context;
-                match plugin.finalize(ctx).await {
-                    Ok(_) => {
-                        if plugin.should_log() {
-                            info!("Plugin finalized: [{}]", plugin.name());
+                // 6. 插件 finalize（收尾期：消费注册表、构建并启动服务）
+                for plugin in plugins.iter_mut() {
+                    let ctx = &mut app.context;
+                    match plugin.finalize(ctx).await {
+                        Ok(_) => {
+                            if plugin.should_log() {
+                                info!("Plugin finalized: [{}]", plugin.name());
+                            }
+                        }
+                        Err(e) => {
+                            return Err(anyhow!(
+                                "Plugin '{}' finalize failed: {:?}",
+                                plugin.name(),
+                                e
+                            ));
                         }
                     }
-                    Err(e) => {
-                        return Err(anyhow!(
-                            "Plugin '{}' finalize failed: {:?}",
-                            plugin.name(),
-                            e
-                        ));
-                    }
                 }
-            }
 
-            // 7. 启动钩子（接收应用上下文；此时任务工厂尚未消费，钩子内可继续注册任务）
-            if !startup_hooks.is_empty() {
-                for hook in startup_hooks.drain(..) {
-                    if let Err(e) = hook(&mut app.context).await {
-                        return Err(anyhow!("Startup hook failed: {:?}", e));
+                // 7. 启动钩子（接收应用上下文；此时任务工厂尚未消费，钩子内可继续注册任务）
+                if !startup_hooks.is_empty() {
+                    for hook in startup_hooks.drain(..) {
+                        if let Err(e) = hook(&mut app.context).await {
+                            return Err(anyhow!("Startup hook failed: {:?}", e));
+                        }
                     }
+                    info!("All startup hooks executed");
                 }
-                info!("All startup hooks executed");
-            }
 
-            Ok(plugins)
+                Ok(())
+            }
+            .await;
+
+            (outcome, plugins, assembled_count)
         }));
 
         // 把 runtime 放回去
         self.tokio_runtime = Some(rt);
 
-        match result {
-            Ok(p) => {
-                // 把插件放回去
-                self.plugins = p;
-                Ok(())
-            }
-            Err(e) => Err(e),
-        }
+        // 即使 start 中途失败，也保留已完成 assemble 的插件，确保 Drop -> shutdown 逆序触发其 shutdown_hook
+        plugins.truncate(assembled_count);
+        self.plugins = plugins;
+
+        result
     }
 
     /// Shutdown flow; errors during the shutdown flow are only printed and never exit the program, so
@@ -1200,12 +1212,17 @@ impl Application {
                     error!("Failed to destroy components: {:?}", e);
                 }
 
-                // 组件销毁完成：清空全局配置快照（关闭流程最后一步；未安装时为空操作，
-                // 此后 `app_config` 返回 None；此前已持有 Arc clone 者保活可继续使用）
+                // 组件销毁完成：兜底清空全局容器与配置快照（关闭流程最后一步；未安装时为空操作，
+                // 此后 `app_container` / `app_config` 返回 None；此前已持有 Arc clone 者保活可继续使用）
+                clear_container_snapshot();
                 clear_config_snapshot();
 
                 info!("Application shutdown completed. Bye!");
             });
+        } else {
+            // 运行时尚未初始化即早退时（如 init_tracing / init_runtime 失败），仍需兜底清理已安装的全局快照
+            clear_container_snapshot();
+            clear_config_snapshot();
         }
     }
 }

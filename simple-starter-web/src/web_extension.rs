@@ -296,8 +296,10 @@ impl WebExtensionRegistry {
         std::mem::take(&mut self.middleware_appliers)
     }
 
-    pub(crate) fn take_listener_factory(&mut self) -> Option<Arc<dyn TcpListenerFactory>> {
-        self.listener_factory.take()
+    pub(crate) fn take_listener_factory(&mut self) -> Arc<dyn TcpListenerFactory> {
+        self.listener_factory
+            .take()
+            .expect("TcpListenerFactory must be injected before taking it")
     }
 }
 

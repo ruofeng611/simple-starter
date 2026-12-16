@@ -83,6 +83,18 @@ pub struct JsonResponse {
     pub data: Option<Value>,
 }
 
+impl Default for JsonResponse {
+    fn default() -> Self {
+        Self {
+            code: 200,
+            message: String::new(),
+            service_name: None,
+            function_name: None,
+            data: None,
+        }
+    }
+}
+
 /// Response wrapper macro `json_response_wrap!`
 ///
 /// Handles a `Result` automatically inside an Axum handler and produces a `JsonResponse`.
@@ -245,5 +257,24 @@ where
                 data: err.into_error_data(),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_response_default_supports_struct_update_syntax() {
+        let resp = JsonResponse {
+            code: 401,
+            message: "unauthorized".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(resp.code, 401);
+        assert_eq!(resp.message, "unauthorized");
+        assert!(resp.service_name.is_none());
+        assert!(resp.function_name.is_none());
+        assert!(resp.data.is_none());
     }
 }

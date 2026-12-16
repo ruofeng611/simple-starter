@@ -151,45 +151,52 @@ impl DefaultEventPublisher {
     /// Collects every listener registered by `#[event_listener]` and builds the event type index.
     ///
     /// Called by this component's `after_all_ready` batch (a frozen-view query after
-    /// all container components have been created): `trait_obj_cache` and
-    /// `type_instance_names` are already populated, so collection always hits.
+    /// all container components have been created): the repository and creation order are
+    /// frozen, and components are matched to registrations by their declared type (so
+    /// `#[aspect]`-proxied components are collected as their original type).
     ///
     /// ---
     ///
     /// 收集所有 `#[event_listener]` 注册的监听器，构建事件类型索引。
     ///
     /// 由本组件 `after_all_ready` 批次调用（容器全部组件 create 完成后的
-    /// 冻结视图查询）：`trait_obj_cache` 与 `type_instance_names` 已填充，
-    /// 收集必然命中。
+    /// 冻结视图查询）：repository 与创建顺序已冻结，按组件的声明类型匹配注册项
+    /// （被 `#[aspect]` 代理的组件按原类型收集）。
     fn collect_listeners(&self, container: &ComponentContainer) -> anyhow::Result<()> {
         let Some(map) = self.listeners.get_mut() else {
             return Ok(()); // 索引已冻结（重复调用防御）
         };
 
+        let Some(repo) = container.repository.get() else {
+            return Ok(());
+        };
+
+        // 按声明类型索引已创建组件（兼容被 #[aspect] 代理的组件：其运行期 type_id 为代理类型 P，
+        // 声明类型 declared_type_id 仍为原类型 T），按创建顺序收集以保证监听分派顺序确定
+        type DeclaredInstances<'a> = Vec<(&'a str, Arc<dyn Any + Send + Sync>)>;
+        let mut by_declared_type: HashMap<TypeId, DeclaredInstances<'_>> = HashMap::new();
+        if let Some(order) = container.order.get() {
+            for name in order {
+                if let Some(processor) = repo.get(name)
+                    && let Some(arc_any) = processor.get_declared_inner_arc_any()
+                {
+                    by_declared_type
+                        .entry(processor.declared_type_id())
+                        .or_default()
+                        .push((name.as_str(), arc_any));
+                }
+            }
+        }
+
         for reg in inventory::iter::<EventListenerRegistration> {
-            // 实现组件的全部已创建实例
-            let Some(names) = container
-                .type_instance_names
-                .get()
-                .and_then(|m| m.get(&reg.impl_type_id))
-            else {
+            let Some(instances) = by_declared_type.get(&reg.impl_type_id) else {
                 continue;
             };
-            for name in names.iter() {
-                let Some(arc_any) = container
-                    .repository
-                    .get()
-                    .and_then(|r| r.get(name))
-                    .and_then(|p| p.get_inner_arc_any())
-                else {
-                    continue;
-                };
+            for (name, arc_any) in instances {
                 // adapter 还原出 `Arc<dyn AnyEventListener>`，其内部即组件实例的
                 // 强引用：索引直接持有，分派免 upgrade；销毁前由 before_destroy
                 // 清空断环
-                let Some(listener) = (reg.adapter)(arc_any) else {
-                    continue;
-                };
+                let listener = (reg.adapter)(arc_any.clone());
                 // 登记日志：发布器收集到的监听器实例名与监听事件类型
                 tracing::debug!(
                     "Collected event listener '{}' for {:?}",

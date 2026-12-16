@@ -88,24 +88,18 @@ fn security_on_fn(args: SecurityArgs, func: ItemFn) -> TokenStream {
     let func_name = func.sig.ident.to_string();
 
     // 强制约束：必须搭配 #[get] / #[post] / #[put] / #[delete] 之一使用
-    let has_route_attr = func.attrs.iter().any(|attr| {
-        let name = attr
-            .path()
-            .get_ident()
-            .map(|i| i.to_string())
-            .unwrap_or_default();
-        matches!(name.as_str(), "get" | "post" | "put" | "delete")
-    });
-    if !has_route_attr {
-        return syn::Error::new(
-            Span::call_site(),
-            "#[security] on function must be placed above #[get], #[post], #[put], or #[delete] (attribute macros execute outer-to-inner)",
-        )
-        .to_compile_error()
-        .into();
-    }
-
-    let path = extract_route_path_from_fn_attrs(&func.attrs);
+    let (method, path) = match extract_route_info_from_fn_attrs(&func.attrs) {
+        Ok(Some(info)) => info,
+        Ok(None) => {
+            return syn::Error::new(
+                Span::call_site(),
+                "#[security] on function must be placed above #[get], #[post], #[put], or #[delete] (attribute macros execute outer-to-inner)",
+            )
+            .to_compile_error()
+            .into();
+        }
+        Err(err) => return err.to_compile_error().into(),
+    };
 
     let resource_id = args.resource_id.unwrap_or_else(|| func_name.clone());
     let resource_name = args.resource_name.unwrap_or_else(|| func_name.clone());
@@ -115,6 +109,7 @@ fn security_on_fn(args: SecurityArgs, func: ItemFn) -> TokenStream {
     let register = quote! {
         ::simple_starter_core::submit! {
             ::simple_starter_security::ResourceEntry {
+                method: #method,
                 path_pattern: #path,
                 resource_id: #resource_id,
                 resource_name: #resource_name,

@@ -2,11 +2,9 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> **Experimental status and unsafe boundaries**
+> **Experimental status**
 >
 > - This is a 0.x experimental release; the public API may change in breaking ways.
-> - Trait injection reconstructs `Arc<dyn Trait>` by recording the vtable and the data pointer at the moment of trait object coercion, which relies on the current fat-pointer layout of Rust. That layout is neither a language-standard guarantee nor a stable ABI — run the tests before upgrading the compiler.
-> - A reconstructed vtable is valid only inside the current process; it must never be persisted or passed across processes.
 
 `simple-starter-schedule` is the **scheduled job plugin** of the simple-starter framework: jobs are declared with macros, assembled by the plugin during startup, and run and shut down under framework management.
 
@@ -85,7 +83,7 @@ Macro parameters provide the **default**, which may be left empty and delegated 
 | Syntax | Meaning |
 |---|---|
 | `#[cron_job("*/5 * * * * *")]` | cron expression: six second-level fields (second minute hour day month weekday) |
-| `#[cron_job(every = "30s")]` | fixed interval: integer + `s` / `m` / `h` / `d` |
+| `#[cron_job(every = "30s")]` | fixed interval: integer + `ms` / `s` / `m` / `h` / `d` |
 | `#[cron_job]` | the whole trigger comes from configuration |
 
 - cron expressions are interpreted in the time zone given by `[app] timezone` (default `local`);

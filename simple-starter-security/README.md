@@ -2,11 +2,9 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> **Experimental status and unsafe boundaries**
+> **Experimental status**
 >
 > - This is a 0.x experimental release; the public API may change in breaking ways.
-> - Trait injection reconstructs `Arc<dyn Trait>` by recording the vtable and the data pointer at the moment of trait object coercion, which relies on the current fat-pointer layout of Rust. That layout is neither a language-standard guarantee nor a stable ABI — run the tests before upgrading the compiler.
-> - A reconstructed vtable is valid only inside the current process; it must never be persisted or passed across processes.
 
 `simple-starter-security` is the **security plugin module** of simple-starter: it provides compile-time resource collection, runtime whitelist bypass, user authentication and permission checks, integrates into the Web service as Axum middleware, and re-exports every security macro.
 
@@ -16,8 +14,8 @@ English | [简体中文](README.zh-CN.md)
 
 Security resources (the permission metadata of an endpoint) are collected statically **at compile time** through `inventory`:
 
-1. The `#[security]` / `#[security_controller]` + `#[security_resource]` macros expand into a `ResourceEntry` (`path_pattern` + `resource_id` + `resource_name` + module info) and register it via `submit!`.
-2. During `SecurityPlugin::components_ready`, the plugin walks every collected inventory entry and builds the `path_pattern -> resource_id` map (validating path uniqueness at runtime).
+1. The `#[security]` / `#[security_controller]` + `#[security_resource]` macros expand into a `ResourceEntry` (`method` + `path_pattern` + `resource_id` + `resource_name` + module info) and register it via `submit!`.
+2. During `SecurityPlugin::components_ready`, the plugin walks every collected inventory entry and builds the `(path_pattern -> (HTTP_METHOD -> resource_id))` map (validating `(method, path_pattern)` uniqueness at runtime).
 3. At permission-check time the Axum `MatchedPath` supplies the actually matched route pattern, which is looked up directly in the map to obtain the `resource_id` with zero reflection overhead.
 
 ### 2. Middleware execution flow
@@ -69,7 +67,7 @@ fn main() {
 | Method | Description |
 |---|---|
 | `new()` | creates the plugin |
-| `add_whitelist(method, path)` | adds a whitelist entry: `method` = `None` matches all methods; a `path` ending with `/*` is a prefix match, otherwise an exact match |
+| `add_whitelist(method, path)` | adds a whitelist entry: `method` = `None` matches all methods; a `path` ending with `/*` is a segment-boundary prefix match (`/public/*` matches `/public` and `/public/...`, not `/public_secret`), otherwise an exact match |
 | `collect_resources()` | static method returning every `ResourceEntry` collected at compile time (callable at any time) |
 
 ### 2. Security macros

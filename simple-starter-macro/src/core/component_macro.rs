@@ -1,7 +1,4 @@
-use crate::utils::macro_build_util::{
-    get_arc_inner_type, get_dyn_trait_in_arc, get_dyn_trait_in_vec_arc, is_arc_dyn_trait,
-    is_vec_arc_dyn_trait, parse_and_strip_inject, trait_object_to_type,
-};
+use crate::utils::macro_build_util::{parse_and_strip_inject, resolve_injection};
 use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::quote;
@@ -70,7 +67,10 @@ fn component_on_struct(args: TokenStream, input: TokenStream) -> TokenStream {
     if let Data::Struct(ref mut data) = ast.data {
         if let syn::Fields::Named(fields) = &mut data.fields {
             for field in fields.named.iter_mut() {
-                let (is_injected, inject_name) = parse_and_strip_inject(&mut field.attrs);
+                let (is_injected, inject_name) = match parse_and_strip_inject(&mut field.attrs) {
+                    Ok(parsed) => parsed,
+                    Err(err) => return err.to_compile_error().into(),
+                };
                 let field_ident = field.ident.as_ref().unwrap();
 
                 if !is_injected {
@@ -78,82 +78,26 @@ fn component_on_struct(args: TokenStream, input: TokenStream) -> TokenStream {
                     continue;
                 }
 
-                // ── 分支：根据字段类型选择注入策略 ──
-                if is_vec_arc_dyn_trait(&field.ty) {
-                    // Vec<Arc<dyn Trait>> → 收集所有实现，无法按名收窄
-                    if inject_name.is_some() {
-                        return syn::Error::new(
-                            field.ty.span(),
-                            format!(
-                                "#[inject(name = ...)] is not supported on field '{}': Vec<Arc<dyn Trait>> collects all implementations and cannot be narrowed by name",
-                                field_ident
-                            ),
-                        )
-                        .to_compile_error()
-                        .into();
-                    }
-                    let trait_obj = get_dyn_trait_in_vec_arc(&field.ty).unwrap();
-                    let trait_type = trait_object_to_type(trait_obj);
-                    // 生成 TypeId 表达式（const fn，static 初始化中直接求值）。trait_type 已是 Type::TraitObject，无需再加 dyn 前缀
-                    trait_dependency_type_ids
-                        .push(quote! { ::std::any::TypeId::of::<#trait_type>() });
-
-                    let retrieval = quote! {
-                        container.get_components_by_trait::<#trait_type>()?
-                    };
-                    field_injections.push(quote! { #field_ident: #retrieval });
-                } else if is_arc_dyn_trait(&field.ty) {
-                    // Arc<dyn Trait> → 按 trait 获取唯一实现
-                    let trait_obj = get_dyn_trait_in_arc(&field.ty).unwrap();
-                    let trait_type = trait_object_to_type(trait_obj);
-
-                    if let Some(name) = &inject_name {
-                        // 按名称注入：依赖明确，直接加名称即可，
-                        // 不需要 trait TypeId 依赖（避免对其他无关实现建立虚假依赖边）
-                        dependencies_names.push(name.clone());
-                        field_injections.push(quote! {
-                            #field_ident: container.get_component_by_trait_and_name::<#trait_type>(#name)?
-                        });
-                    } else {
-                        // 按 trait 注入：依赖所有实现，通过 TypeId 解析
-                        // trait_type 已是 Type::TraitObject，无需再加 dyn 前缀
-                        trait_dependency_type_ids
-                            .push(quote! { ::std::any::TypeId::of::<#trait_type>() });
-                        field_injections.push(quote! {
-                            #field_ident: container.get_component_by_trait::<#trait_type>()?
-                        });
-                    }
-                } else {
-                    // 普通类型 Arc<T>
-                    let inner_type = match get_arc_inner_type(&field.ty) {
-                        Some(ty) => ty,
-                        None => {
-                            return syn::Error::new(
-                                field.ty.span(),
-                                format!(
-                                    "Field '{}' marked with #[inject] must be of type Arc<T>, Arc<dyn Trait>, or Vec<Arc<dyn Trait>>",
-                                    field_ident
-                                ),
-                            )
-                                .to_compile_error()
-                                .into();
-                        }
-                    };
-
-                    let retrieval_code = if let Some(name) = inject_name {
-                        dependencies_names.push(name.clone());
-                        quote! {
-                            container.get_component_by_name::<#inner_type, _>(#name)?
-                        }
-                    } else {
-                        type_dependency_type_ids
-                            .push(quote! { ::std::any::TypeId::of::<#inner_type>() });
-                        quote! {
-                            container.get_component::<#inner_type>()?
-                        }
-                    };
-                    field_injections.push(quote! { #field_ident: #retrieval_code });
+                // 解析依赖注入方案并记录对应依赖声明
+                let resolved = match resolve_injection(
+                    &field.ty,
+                    inject_name,
+                    &format!("field '{}'", field_ident),
+                ) {
+                    Ok(resolved) => resolved,
+                    Err(err) => return err.to_compile_error().into(),
+                };
+                if let Some(name) = resolved.dependency_name {
+                    dependencies_names.push(name);
                 }
+                if let Some(dependency) = resolved.trait_dependency {
+                    trait_dependency_type_ids.push(dependency);
+                }
+                if let Some(dependency) = resolved.type_dependency {
+                    type_dependency_type_ids.push(dependency);
+                }
+                let retrieval = resolved.retrieval;
+                field_injections.push(quote! { #field_ident: #retrieval });
             }
         } else if matches!(&data.fields, syn::Fields::Unit) {
             // 单元结构体（无字段）：无依赖注入，直接构造实例

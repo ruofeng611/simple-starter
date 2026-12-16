@@ -28,23 +28,22 @@ use toml::Value;
 /// 深度合并 TOML 值
 ///
 /// 将 `overlay` 中的配置覆盖到 `base` 上。如果两者都是 Table，则递归合并。
-pub(crate) fn merge_toml_values(mut base: Value, overlay: Value) -> Value {
-    match (base.as_table_mut(), overlay.as_table()) {
-        (Some(base_map), Some(overlay_map)) => {
+pub(crate) fn merge_toml_values(base: Value, overlay: Value) -> Value {
+    match (base, overlay) {
+        (Value::Table(mut base_map), Value::Table(overlay_map)) => {
             for (key, overlay_val) in overlay_map {
-                match base_map.get(key) {
+                match base_map.remove(&key) {
                     Some(base_val) => {
-                        let merged = merge_toml_values(base_val.clone(), overlay_val.clone());
-                        base_map.insert(key.clone(), merged);
+                        base_map.insert(key, merge_toml_values(base_val, overlay_val));
                     }
                     None => {
-                        base_map.insert(key.clone(), overlay_val.clone());
+                        base_map.insert(key, overlay_val);
                     }
                 }
             }
-            base
+            Value::Table(base_map)
         }
-        _ => overlay,
+        (_, overlay) => overlay,
     }
 }
 

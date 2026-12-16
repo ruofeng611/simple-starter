@@ -2,11 +2,9 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> **Experimental status and unsafe boundaries**
+> **Experimental status**
 >
 > - This is a 0.x experimental release; the public API may change in breaking ways.
-> - Trait injection produced by the macro expansion relies on the current fat-pointer layout of Rust (neither a language-standard guarantee nor a stable ABI) — run the tests before upgrading the compiler.
-> - A reconstructed vtable is valid only inside the current process; it must never be persisted or passed across processes.
 
 `simple-starter-macro` provides every **procedural macro** of the simple-starter framework. It expands declarative annotations into the low-level code for component registration, dependency injection, lifecycle callback registration, route mounting and security resource collection.
 
@@ -96,7 +94,7 @@ impl DatabaseComponent {
 
 #### 2. `#[provider]` — function factories
 
-Registers a function as a component factory, which suits third-party types or objects that need non-trivial initialization. Function parameters are injected automatically by type (same rules as `#[inject]`); the return type (with any outer `Result` stripped) is the component type. Accepted parameters:
+Registers a function as a component factory, which suits third-party types or objects that need non-trivial initialization. Function parameters are injected automatically by type (same rules as `#[inject]`); both synchronous and asynchronous functions are supported, and the return type may wrap `Result<T, E>` (the outer `Result` is stripped and errors are propagated) or return `T` directly — the component type is the resulting `T`. Accepted parameters:
 
 | Parameter | Description |
 |---|---|
@@ -184,7 +182,7 @@ struct ParserController {
 
 #### 5. `#[injectable]` — trait implementation registration
 
-Applies to an `impl Trait for Type` block and registers the trait → implementation mapping: `trait_type_id` + `impl_type_id` + a type-erased accessor (recording the real vtable at the instant of coercion so the trait object can be reconstructed).
+Applies to an `impl Trait for Type` block and registers the trait → implementation mapping: `trait_type_id` + `impl_type_id` + a type-erased accessor (safely downcasts the component instance to the concrete type, performs a forward coercion to `Arc<dyn Trait>`, and boxes it into `Box<dyn Any + Send + Sync>` for caching).
 
 ```rust
 #[injectable]

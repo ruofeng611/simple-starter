@@ -2,11 +2,9 @@
 
 [English](README.md) | 简体中文
 
-> **实验性与 unsafe 边界**
+> **实验性状态**
 >
 > - 当前为 0.x 实验性版本，公开 API 可能发生破坏性变更。
-> - 宏展开的 trait 注入依赖当前 Rust 的胖指针布局（非语言标准承诺，也不是稳定 ABI），升级编译器前请先运行测试。
-> - 还原出的 vtable 仅在当前进程内有效，禁止持久化或跨进程传递。
 
 `simple-starter-macro` 提供 simple-starter 框架的全部**过程宏**，负责将声明式注解展开为组件注册、依赖注入、生命周期回调注册、路由挂载、安全资源收集等底层代码。
 
@@ -96,7 +94,7 @@ impl DatabaseComponent {
 
 #### 2. `#[provider]` —— 函数工厂
 
-把函数注册为组件工厂，适用于第三方库类型或需要复杂初始化的对象。函数参数自动按类型注入（规则同 `#[inject]`）；返回类型（自动剥离 `Result` 外层）即组件类型。支持参数：
+把函数注册为组件工厂，适用于第三方库类型或需要复杂初始化的对象。函数参数自动按类型注入（规则同 `#[inject]`）；同步与异步函数均可，返回值可包裹 `Result<T, E>`（自动剥离 `Result` 外层并传播错误）或直接返回 `T`，组件类型即最终解包的 `T`。支持参数：
 
 | 参数 | 说明 |
 |---|---|
@@ -184,7 +182,7 @@ struct ParserController {
 
 #### 5. `#[injectable]` —— trait 实现注册
 
-作用于 `impl Trait for Type` 块，注册 trait → 实现映射：`trait_type_id` + `impl_type_id` + 类型擦除 accessor（记录 coercion 瞬间的真实 vtable，供 trait 还原）。
+作用于 `impl Trait for Type` 块，注册 trait → 实现映射：`trait_type_id` + `impl_type_id` + 类型擦除 accessor（将组件实例 safe downcast 到具体类型后正向 coercion 为 `Arc<dyn Trait>`，再装入 `Box<dyn Any + Send + Sync>` 缓存）。
 
 ```rust
 #[injectable]

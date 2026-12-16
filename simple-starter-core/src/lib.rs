@@ -1,10 +1,8 @@
 //! # Application Core Framework
 //!
-//! > **Experimental status and unsafe boundary**
+//! > **Experimental status**
 //! >
 //! > - This is currently a 0.x experimental release; the public API may change in breaking ways.
-//! > - Trait injection relies on the current Rust fat-pointer layout (neither a language-standard promise nor a stable ABI); run the tests before upgrading the compiler.
-//! > - The restored vtable is valid only within the current process; persisting it or passing it across processes is forbidden.
 //!
 //! This crate provides a framework for building complex Rust applications, covering configuration management, the plugin system, the component model, and other core capabilities.
 //! It aims to simplify application startup, lifecycle management, and dependency injection.
@@ -30,11 +28,9 @@
 //!
 //! # 应用核心框架
 //!
-//! > **实验性与 unsafe 边界**
+//! > **实验性状态**
 //! >
 //! > - 当前为 0.x 实验性版本，公开 API 可能发生破坏性变更。
-//! > - trait 注入依赖当前 Rust 的胖指针布局（非语言标准承诺，也不是稳定 ABI），升级编译器前请先运行测试。
-//! > - 还原出的 vtable 仅在当前进程内有效，禁止持久化或跨进程传递。
 //!
 //! 本 crate 提供了一个用于构建复杂 Rust 应用程序的框架，包含配置管理、插件系统、组件模型等核心功能。
 //! 旨在简化应用程序的启动流程、生命周期管理和依赖注入。
@@ -168,7 +164,6 @@ pub use utils::core_util::{get_config_to_struct, get_config_value_by_path}; // �
 pub use model::component::Injectable; // 可注入 trait 的 super_trait
 pub use model::component::PrimaryRegistration; // primary 实例注册（宏生成使用）
 pub use model::component::TraitImplRegistration; // trait 实现注册（宏生成使用）
-pub use model::component::TraitObjectEntry; // trait object 缓存条目（宏生成使用）
 
 // 7. 容器级生命周期（全部就绪 / 销毁之前，宏生成使用）
 pub use model::component::{ComponentLifecycle, LifecycleAccessorFn, LifecycleRegistration};

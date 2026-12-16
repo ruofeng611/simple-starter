@@ -2,11 +2,9 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> **Experimental status and the unsafe boundary**
+> **Experimental status**
 >
 > - This is a 0.x experimental release; the public API may change in breaking ways.
-> - Trait injection reconstructs `Arc<dyn Trait>` by recording the vtable and data pointer at the moment of trait object coercion, and it therefore relies on the current Rust fat-pointer layout. That layout is neither a language guarantee nor a stable ABI; run the test suite before upgrading the compiler.
-> - A reconstructed vtable is valid only within the current process and must never be persisted or passed across processes.
 
 `simple-starter-core` is the **runtime core** of the simple-starter framework: it provides configuration management, the component model, assembly-phase definition transformation, dependency injection, the plugin system, the event system and lifecycle management. Plugins such as web / security and user applications are all built on top of it.
 
@@ -37,14 +35,14 @@ Injection targets come in three shapes, and the way a dependency is declared det
 | `Arc<dyn Trait>` (named) | Injected as the given implementation via trait + name | Component name |
 | `Vec<Arc<dyn Trait>>` | Collects every implementation of the trait (cannot be by name) | TypeId of the trait |
 
-### 3. Trait object injection and the "trait restoration" principle
+### 3. Trait object injection and safe type erasure
 
-The hard part of `Arc<dyn Trait>` injection is this: a trait object is a **fat pointer** (data pointer + vtable pointer), and Rust does not standardize the vtable layout, so one cannot be constructed from scratch out of type information alone.
+Injecting `Arc<dyn Trait>` requires caching the component instance as a trait object so that it can be queried by trait at runtime. The framework does this entirely with safe code:
 
-The framework solves it in two steps, "**record + restore**":
+1. **Write side**: the `#[injectable]` macro generates an accessor that safely downcasts the component instance (`Arc<dyn Any + Send + Sync>`) to the concrete type `Arc<ConcreteType>`, then performs a forward coercion to `Arc<dyn Trait>` (the compiler generates the complete trait object metadata and keeps it inside the fat pointer). The resulting Sized value `Arc<dyn Trait>` is then boxed into `Box<dyn Any + Send + Sync>` for type erasure and stored in `trait_obj_cache` under a two-level index `TypeId::of::<dyn Trait>() → instance name`.
+2. **Read side**: during injection the cached `Box<dyn Any + Send + Sync>` is looked up, `downcast_ref::<Arc<Trait>>()` (an ordinary `Any` downcast to the concrete Sized type `Arc<dyn Trait>`) is cloned, and the `Arc<dyn Trait>` is returned.
 
-1. **Write side (recorded at the instant of coercion)**: the `#[injectable]` macro generates an accessor, and at the moment `Arc<ConcreteType>` is upcast (upcasting coercion) to `Arc<dyn Injectable>` the compiler computes the real vtable — the accessor stores that vtable, together with the data pointer, into the cache entry `TraitObjectEntry` (a vtable is `'static` read-only data, so it can safely be kept for the long term).
-2. **Read side (rebuild the fat pointer)**: during injection the cached "data pointer + recorded vtable" is taken out and assembled back into an `Arc<dyn Trait>` fat pointer, completing the trait restoration.
+The whole path neither disassembles nor reassembles fat pointers, relies on no vtable layout assumption, and contains no `unsafe` code.
 
 Combined with direct `TypeId` matching (trait dependencies produce `TypeId::of::<dyn Trait>()` during macro expansion, evaluated at compile time as a const fn), there is no string bridging anywhere along the way, and traits with the same name in different crates never collide.
 
@@ -122,7 +120,8 @@ fn main() {
 | `set_main_loop_hook(f)` | Custom main loop (a GUI framework takes over the main thread and receives the Application by value; once the main loop returns, dropping the Application runs the shutdown sequence automatically — if the main loop never returns, call `drop(application)` manually before the process exits) |
 | `context()` / `context_mut()` | Obtains the application context `AppContext` (configuration, component container, extension storage, background task registrar) |
 | `get_runtime_as_ref()` / `get_runtime_as_mut()` | Obtains a reference to the Tokio runtime (day-to-day use goes through `handle().clone()` to spawn across threads) |
-| `run()` | Starts the application (blocking) |
+| `try_run()` | Starts the application (blocking) and returns `anyhow::Result<()>`; startup errors are returned instead of swallowed, which suits CLI exit codes and integration tests asserting startup failures |
+| `run()` | Starts the application (blocking); a wrapper around `try_run()` that prints `FATAL` errors to stderr on failure |
 
 > The shutdown sequence runs automatically from `Drop` (cancel tasks → shutdown hooks → plugins shut down in reverse order → components destroyed in reverse order); the user never has to invoke it explicitly.
 > If the host process terminates without running destructors (e.g. a GUI framework exiting through `std::process::exit`), `Drop` never fires, so call `drop(application)` manually before the process exits to guarantee that the shutdown sequence executes.
@@ -241,7 +240,7 @@ impl Plugin for MyPlugin {
 
 ### 5. Injectable trait (the supertrait of injectable traits)
 
-Every **injectable trait** must extend `Injectable` (a blanket impl for `Any + Send + Sync`), so that trait objects can be uniformly erased to `Arc<dyn Injectable>` and stored in the injection cache:
+Every **injectable trait** must extend `Injectable` (a blanket impl for `Any + Send + Sync`), so that the trait and its `dyn` form satisfy the `Any + Send + Sync + 'static` bounds: this allows `Arc<dyn Trait>` to be boxed as a Sized value into the type-erased cache and safely recovered on lookup:
 
 ```rust
 use simple_starter_core::Injectable;
