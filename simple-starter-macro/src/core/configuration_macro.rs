@@ -39,10 +39,10 @@ pub(crate) fn configuration_macro(args: TokenStream, input: TokenStream) -> Toke
     // 逻辑：从 create 回调传入的全局配置（Arc<Value>）读取并反序列化
     // 注意：这要求目标结构体必须实现了 serde::Deserialize
     let create_fn_impl = quote! {
-        Box::new(move |_container: std::sync::Arc<::simple_starter_core::ComponentContainer>, config: std::sync::Arc<::simple_starter_core::toml::Value>| -> ::simple_starter_core::BoxFuture<::simple_starter_core::anyhow::Result<#struct_name>> {
+        Box::new(move |_container: &std::sync::Arc<::simple_starter_core::ComponentContainer>, config: &std::sync::Arc<::simple_starter_core::toml::Value>| {
             Box::pin(async move {
                 // 尝试从配置路径加载
-                let config = ::simple_starter_core::get_config_to_struct::<#struct_name>(&config, #prefix)?;
+                let config = ::simple_starter_core::get_config_to_struct::<#struct_name>(config, #prefix)?;
                 Ok(config)
             })
         })
@@ -58,7 +58,7 @@ pub(crate) fn configuration_macro(args: TokenStream, input: TokenStream) -> Toke
     // 配置组件没有其他组件依赖，也没有 init/destroy 方法
     let inventory_impl = quote! {
         ::simple_starter_core::submit! {
-            ::simple_starter_core::ComponentProcessorFactory {
+            ::simple_starter_core::__private::ComponentProcessorFactory {
                 type_id: ::std::any::TypeId::of::<#struct_name>(),
                 // 配置对象不需要依赖注入其他组件，所以依赖列表为空
                 dependencies: &[],

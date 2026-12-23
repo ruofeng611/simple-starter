@@ -692,7 +692,7 @@ pub fn rest_controller(args: TokenStream, item: TokenStream) -> TokenStream {
 
 /// Defines a GET route.
 ///
-/// Used on a free function; registers a GET route through `RouteFactory`.
+/// Used on a free function; registers a GET route through the hidden `__private::RouteFactory`.
 ///
 /// Usage:
 /// ```ignore
@@ -706,7 +706,7 @@ pub fn rest_controller(args: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// 定义 GET 路由。
 ///
-/// 用于自由函数上，配合 `RouteFactory` 注册 GET 路由。
+/// 用于自由函数上，配合隐藏的 `__private::RouteFactory` 注册 GET 路由。
 ///
 /// 用法：
 /// ```ignore
@@ -722,7 +722,7 @@ pub fn get(args: TokenStream, input: TokenStream) -> TokenStream {
 
 /// Defines a POST route.
 ///
-/// Used on a free function; registers a POST route through `RouteFactory`.
+/// Used on a free function; registers a POST route through the hidden `__private::RouteFactory`.
 ///
 /// Usage:
 /// ```ignore
@@ -736,7 +736,7 @@ pub fn get(args: TokenStream, input: TokenStream) -> TokenStream {
 ///
 /// 定义 POST 路由。
 ///
-/// 用于自由函数上，配合 `RouteFactory` 注册 POST 路由。
+/// 用于自由函数上，配合隐藏的 `__private::RouteFactory` 注册 POST 路由。
 ///
 /// 用法：
 /// ```ignore
@@ -752,7 +752,7 @@ pub fn post(args: TokenStream, input: TokenStream) -> TokenStream {
 
 /// Defines a PUT route.
 ///
-/// Used on a free function; registers a PUT route through `RouteFactory`.
+/// Used on a free function; registers a PUT route through the hidden `__private::RouteFactory`.
 ///
 /// Usage:
 /// ```ignore
@@ -766,7 +766,7 @@ pub fn post(args: TokenStream, input: TokenStream) -> TokenStream {
 ///
 /// 定义 PUT 路由。
 ///
-/// 用于自由函数上，配合 `RouteFactory` 注册 PUT 路由。
+/// 用于自由函数上，配合隐藏的 `__private::RouteFactory` 注册 PUT 路由。
 ///
 /// 用法：
 /// ```ignore
@@ -782,7 +782,7 @@ pub fn put(args: TokenStream, input: TokenStream) -> TokenStream {
 
 /// Defines a DELETE route.
 ///
-/// Used on a free function; registers a DELETE route through `RouteFactory`.
+/// Used on a free function; registers a DELETE route through the hidden `__private::RouteFactory`.
 ///
 /// Usage:
 /// ```ignore
@@ -796,7 +796,7 @@ pub fn put(args: TokenStream, input: TokenStream) -> TokenStream {
 ///
 /// 定义 DELETE 路由。
 ///
-/// 用于自由函数上，配合 `RouteFactory` 注册 DELETE 路由。
+/// 用于自由函数上，配合隐藏的 `__private::RouteFactory` 注册 DELETE 路由。
 ///
 /// 用法：
 /// ```ignore

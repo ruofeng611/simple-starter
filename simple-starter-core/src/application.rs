@@ -70,7 +70,7 @@ pub(crate) type LogLayersFactory =
 /// （`&mut AppContext`）：可在钩子内查询组件、读取配置、注册后台任务。
 /// 闭包内的 Future 要求 'static，需访问容器/配置时先 clone Arc。
 pub(crate) type StartupHook =
-    Box<dyn FnOnce(&mut AppContext) -> BoxFuture<anyhow::Result<()>> + Send>;
+    Box<dyn FnOnce(&mut AppContext) -> BoxFuture<'static, anyhow::Result<()>> + Send>;
 
 /// Shutdown hook function signature
 ///
@@ -87,7 +87,7 @@ pub(crate) type StartupHook =
 /// 查询组件、读取配置做清理前处理。闭包内的 Future 要求 'static，
 /// 需访问容器/配置时先 clone Arc。
 pub(crate) type ShutdownHook =
-    Box<dyn FnOnce(&mut AppContext) -> BoxFuture<anyhow::Result<()>> + Send>;
+    Box<dyn FnOnce(&mut AppContext) -> BoxFuture<'static, anyhow::Result<()>> + Send>;
 
 // ==================== Application 配置映射结构 ====================
 
@@ -115,44 +115,31 @@ pub(crate) struct AppConfig {
     ///
     /// 应用名称，用于日志显示等
     name: Option<String>,
-    /// Application-wide timezone: `local` (the machine timezone, the default) or `+HH:MM` / `-HH:MM`
+    /// Application-wide timezone: `local` (the machine timezone) or `+HH:MM` / `-HH:MM`;
+    /// defaults to `local` in the hard-coded default configuration
     ///
     /// ---
     ///
-    /// 应用通用时区：`local`（本机时区，缺省）或 `+HH:MM` / `-HH:MM`
-    timezone: Option<String>,
+    /// 应用通用时区：`local`（本机时区）或 `+HH:MM` / `-HH:MM`；
+    /// 硬编码默认配置中缺省为 `local`
+    timezone: String,
     /// Whether to install the global context snapshots (the data source of `app_config` /
-    /// `app_container`); not installed by default
+    /// `app_container`); defaults to `false` in the hard-coded default configuration
     ///
     /// ---
     ///
-    /// 是否安装全局上下文快照（`app_config` / `app_container` 的数据来源），缺省不安装
-    enable_global_snapshot: Option<bool>,
+    /// 是否安装全局上下文快照（`app_config` / `app_container` 的数据来源）；
+    /// 硬编码默认配置中缺省为 `false`
+    enable_global_snapshot: bool,
 }
 
 impl AppConfig {
-    /// Whether to install the global context snapshots (not installed by default)
-    ///
-    /// The snapshots are an escape hatch outside dependency injection for scenarios without context
-    /// propagation (user-created threads, utility functions that cannot be injected) to access
-    /// read-only data; keeping them disabled when not needed saves the installation and clearing work.
-    ///
-    /// ---
-    ///
-    /// 是否安装全局上下文快照（缺省不安装）
-    ///
-    /// 快照是依赖注入之外的逃生舱，供无上下文传播的场景（用户自建线程、
-    /// 无法注入的工具函数）只读访问；不需要时保持关闭可省去安装与清空。
-    fn global_snapshot_enabled(&self) -> bool {
-        self.enable_global_snapshot.unwrap_or(false)
-    }
-
     /// Resolves the application-wide timezone (shared by log timestamps and scheduled job trigger
     /// calculations)
     ///
-    /// `local` (the default) reads the machine timezone: if reading fails it falls back to UTC and
-    /// returns a notice text that the logging system logs once it is ready; an explicit `+HH:MM` /
-    /// `-HH:MM` that fails to parse is an error (fail-fast at startup).
+    /// `local` reads the machine timezone: if reading fails it falls back to UTC and returns a
+    /// notice text that the logging system logs once it is ready; an explicit `+HH:MM` / `-HH:MM`
+    /// that fails to parse is an error (fail-fast at startup).
     /// The offset is resolved once at startup and then frozen; it does not follow daylight saving time
     /// at runtime.
     ///
@@ -160,12 +147,12 @@ impl AppConfig {
     ///
     /// 解析应用通用时区（日志时间戳与定时任务触发计算共用）
     ///
-    /// `local`（缺省）读取本机时区：读取失败回退 UTC 并返回提示文本，由日志系统就绪后补记；
+    /// `local` 读取本机时区：读取失败回退 UTC 并返回提示文本，由日志系统就绪后补记；
     /// 显式 `+HH:MM` / `-HH:MM` 解析失败则报错（启动期 fail-fast）。
     /// 偏移在启动时解析一次后冻结，运行期不随夏令时变化。
     fn resolve_offset(&self) -> anyhow::Result<(UtcOffset, Option<String>)> {
-        match self.timezone.as_deref() {
-            None | Some("local") => match UtcOffset::current_local_offset() {
+        match self.timezone.as_str() {
+            "local" => match UtcOffset::current_local_offset() {
                 Ok(offset) => Ok((offset, None)),
                 Err(e) => Ok((
                     UtcOffset::UTC,
@@ -174,13 +161,11 @@ impl AppConfig {
                     )),
                 )),
             },
-            Some(text) => {
-                UtcOffset::parse(text, &format_description!("[offset_hour]:[offset_minute]"))
-                    .map(|offset| (offset, None))
-                    .with_context(|| {
-                        format!("Invalid app.timezone '{text}' (expect \"local\" or \"+HH:MM\")")
-                    })
-            }
+            text => UtcOffset::parse(text, &format_description!("[offset_hour]:[offset_minute]"))
+                .map(|offset| (offset, None))
+                .with_context(|| {
+                    format!("Invalid app.timezone '{text}' (expect \"local\" or \"+HH:MM\")")
+                }),
         }
     }
 }
@@ -222,12 +207,13 @@ pub(crate) struct LoggerConfig {
     ///
     /// 是否在日志中显示线程名称
     with_thread_name: bool,
-    /// Log time format: `simple` (the default) / `rfc3339` / `time_only`
+    /// Log time format: `simple` (the default in the hard-coded default configuration) /
+    /// `rfc3339` / `time_only`
     ///
     /// ---
     ///
-    /// 日志时间格式：`simple`（缺省）/ `rfc3339` / `time_only`
-    time_format: Option<String>,
+    /// 日志时间格式：`simple`（硬编码默认配置中的缺省值）/ `rfc3339` / `time_only`
+    time_format: String,
 
     /// Log file directory
     ///
@@ -593,8 +579,8 @@ impl Application {
         let app_config: AppConfig = get_config_to_struct(self.context.config(), "app")
             .context("Failed to read app config")?;
 
-        // 全局快照缺省不安装：需要 `app_config` / `app_container` 时在 `[app]` 显式开启
-        let config_snapshot_installed = app_config.global_snapshot_enabled();
+        // 全局快照默认关闭：需要 `app_config` / `app_container` 时在 `[app]` 显式开启
+        let config_snapshot_installed = app_config.enable_global_snapshot;
         if config_snapshot_installed {
             // 配置加载完成：安装全局配置快照（此后任意阶段可经 `app_config` 读取，
             // 窗口持续至组件销毁完成、关闭流程最后一步清空）
@@ -631,7 +617,7 @@ impl Application {
             .context("Failed to initialize tokio runtime")?;
 
         // 6. 执行启动方法
-        self.start(app_config.global_snapshot_enabled())
+        self.start(app_config.enable_global_snapshot)
             .context("Failed to start application")?;
 
         // 7. 启动运行阶段
@@ -641,17 +627,21 @@ impl Application {
         if let Some(main_loop_hook) = self.main_loop_hook.take() {
             if !task_spawns_factory.is_empty() {
                 // 有自定义主循环，并且后台任务工厂不为空，将app核心管理任务作为一个普通的任务提交到运行时中
-                let handle = self.tokio_runtime.as_ref().unwrap().handle().clone();
                 let token_for_wait = cancel_token.clone();
-                let core_task_handle = handle.spawn(app_core_task_spawn(
-                    cancel_token.clone(),
-                    app_config,
-                    task_spawns_factory,
-                    has_main_loop_hook,
-                    async move {
-                        token_for_wait.cancelled().await;
-                    },
-                ));
+                let core_task_handle =
+                    self.tokio_runtime
+                        .as_ref()
+                        .unwrap()
+                        .handle()
+                        .spawn(app_core_task_spawn(
+                            cancel_token.clone(),
+                            app_config,
+                            task_spawns_factory,
+                            has_main_loop_hook,
+                            async move {
+                                token_for_wait.cancelled().await;
+                            },
+                        ));
                 // 保存cancel_token用于在shutdown时取消异步任务
                 self.cancel_token = Some(cancel_token);
                 // 保存core_task_handle用于在shutdown时等待其结束
@@ -703,6 +693,8 @@ impl Application {
     fn get_app_default_config(&self) -> Value {
         let default_config = toml! {
             [app]
+            timezone = "local"
+            enable_global_snapshot = false
 
             [logger]
             level = "INFO"
@@ -711,6 +703,7 @@ impl Application {
 
             with_thread_id = true
             with_thread_name = true
+            time_format = "simple"
 
             file_name = "app.log"
             max_file_number = 30
@@ -778,17 +771,17 @@ impl Application {
         }
 
         // 3. 确定日志时间格式（三种预设均带 UTC 偏移，使日志行自解释）
-        let time_fmt = match logger_config.time_format.as_deref() {
-            None | Some("simple") => format_description!(
+        let time_fmt = match logger_config.time_format.as_str() {
+            "simple" => format_description!(
                 "[year]-[month]-[day] [hour]:[minute]:[second].[subsecond digits:6] [offset_hour sign:mandatory]:[offset_minute]"
             ),
-            Some("rfc3339") => format_description!(
+            "rfc3339" => format_description!(
                 "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:6][offset_hour sign:mandatory]:[offset_minute]"
             ),
-            Some("time_only") => format_description!(
+            "time_only" => format_description!(
                 "[hour]:[minute]:[second].[subsecond digits:6] [offset_hour sign:mandatory]:[offset_minute]"
             ),
-            Some(other) => {
+            other => {
                 return Err(anyhow::anyhow!(
                     "Invalid logger.time_format '{other}' (expect \"simple\", \"rfc3339\" or \"time_only\")"
                 ));

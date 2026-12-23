@@ -65,8 +65,17 @@ mod plugin;
 mod scheduler;
 mod trigger;
 
-pub use job::{CronJob, CronRunner, CronRunnerFactory};
 pub use plugin::SchedulePlugin;
 
 // 定时任务宏重导出（依赖方无需直接依赖 simple-starter-macro）
 pub use simple_starter_macro::{cron_job, scheduled};
+
+/// Macro-generated job registrations. Not part of the user-facing API.
+///
+/// ---
+///
+/// 宏生成的任务注册项，不属于面向用户的公开 API。
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::job::{CronJob, CronRunner, CronRunnerFactory};
+}

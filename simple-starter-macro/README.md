@@ -28,7 +28,7 @@ struct UserService { /* ... */ }
 
 // Build the metadata: dependency list + constructor closure + lifecycle closures
 ::simple_starter_core::submit! {
-    ::simple_starter_core::ComponentProcessorFactory {
+    ::simple_starter_core::__private::ComponentProcessorFactory {
         type_id: ::std::any::TypeId::of::<UserService>(),
         dependencies: &[],
         trait_dependencies: &[],
@@ -47,7 +47,7 @@ struct UserService { /* ... */ }
 }
 ```
 
-At startup the application walks every `ComponentProcessorFactory` collected by inventory and performs registration, condition filtering, topological sort and creation. `type_id` is the declared type produced by the factory (`TypeId::of::<T>()`), used for definition metadata, aspect target matching and install-time consistency validation; once an aspect proxy wraps the component, the runtime instance type may differ from the declared type.
+At startup the application walks every component registration collected by inventory and performs registration, condition filtering, topological sort and creation. `type_id` is the declared type produced by the factory (`TypeId::of::<T>()`), used for definition metadata, aspect target matching and install-time consistency validation; once an aspect proxy wraps the component, the runtime instance type may differ from the declared type.
 
 ### 2. Referencing the runtime through absolute paths
 
@@ -338,4 +338,4 @@ impl StudentController {
 }
 ```
 
-After expansion: `StudentController` is registered as a component and gets `StudentService` injected; `#[rest_controller]` generates an Axum route handler for each method and registers a `RouteFactory`; `#[security_controller]` + `#[security_resource]` register `ResourceEntry` security resources.
+After expansion: `StudentController` is registered as a component and gets `StudentService` injected; `#[rest_controller]` generates an Axum route handler for each method and registers a route through the hidden `__private::RouteFactory`; `#[security_controller]` + `#[security_resource]` register `ResourceEntry` security resources.

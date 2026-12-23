@@ -46,10 +46,10 @@ impl<T: Any + Send + Sync, P: Any + Send + Sync> ProxyProcessor<T, P> {
 impl<T: Any + Send + Sync, P: Any + Send + Sync> ComponentProcessor for ProxyProcessor<T, P> {
     async fn create(
         &mut self,
-        container: Arc<ComponentContainer>,
-        config: Arc<simple_starter_core::toml::Value>,
+        container: &Arc<ComponentContainer>,
+        config: &Arc<simple_starter_core::toml::Value>,
     ) -> anyhow::Result<()> {
-        self.inner.create(Arc::clone(&container), config).await?;
+        self.inner.create(container, config).await?;
 
         let arc_any = self
             .inner
@@ -66,7 +66,7 @@ impl<T: Any + Send + Sync, P: Any + Send + Sync> ComponentProcessor for ProxyPro
         let component_name = std::mem::take(&mut self.component_name);
         self.proxy = Some(Arc::new((self.make)(
             arc_target,
-            &container,
+            container,
             component_name,
         )?));
         Ok(())

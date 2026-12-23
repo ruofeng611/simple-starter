@@ -9,7 +9,7 @@ use syn::{GenericArgument, ItemImpl, PathArguments};
 /// implementing component, which the publisher walks through during the container readiness
 /// batch (`after_all_ready`) to build the event type index.
 ///
-/// The adapter restores `Arc<dyn AnyEventListener>` from the type-erased component instance
+/// The adapter restores a `Box<dyn AnyEventListener>` from the type-erased component instance
 /// (`Arc<dyn Any + Send + Sync>`) through a safe downcast plus a forward coercion, without
 /// relying on any assumption about the vtable layout.
 ///
@@ -21,7 +21,7 @@ use syn::{GenericArgument, ItemImpl, PathArguments};
 /// 发布器在容器就绪批次（`after_all_ready`）遍历收集构建事件类型索引。
 ///
 /// adapter 从组件的类型擦除实例（`Arc<dyn Any + Send + Sync>`）经
-/// safe downcast + 正向 coercion 还原为 `Arc<dyn AnyEventListener>`，
+/// safe downcast + 正向 coercion 还原为 `Box<dyn AnyEventListener>`，
 /// 不依赖 vtable 布局假设。
 pub(crate) fn event_listener_on_impl(
     _args: TokenStream,
@@ -48,11 +48,11 @@ pub(crate) fn event_listener_on_impl(
     // 事件监听器注册（发布器 init 收集用）
     let listener_registration = quote! {
         ::simple_starter_core::submit! {
-            ::simple_starter_core::EventListenerRegistration {
+            ::simple_starter_core::__private::EventListenerRegistration {
                 event_type_id: ::std::any::TypeId::of::<#event_type>(),
                 impl_type_id: ::std::any::TypeId::of::<#impl_type>(),
                 adapter: |arc_any: ::std::sync::Arc<dyn ::std::any::Any + Send + Sync>|
-                    -> ::std::sync::Arc<dyn ::simple_starter_core::AnyEventListener>
+                    -> ::std::boxed::Box<dyn ::simple_starter_core::__private::AnyEventListener>
                 {
                     // 还原链路全程 safe，不依赖 vtable 布局假设：
                     // safe downcast Any → 具体实现类型（按 Any vtable 的 type_id 槽比对）
@@ -66,8 +66,8 @@ pub(crate) fn event_listener_on_impl(
                         });
                     // 正向 coercion 具体类型 → dyn EventListener<E>（完整 vtable）
                     let listener: ::std::sync::Arc<dyn #trait_type> = arc_impl;
-                    ::std::sync::Arc::new(
-                        ::simple_starter_core::TypedListenerAdapter { inner: listener },
+                    ::std::boxed::Box::new(
+                        ::simple_starter_core::__private::TypedListenerAdapter { inner: listener },
                     )
                 },
             }

@@ -131,25 +131,23 @@ pub struct LifecycleRegistration {
 // 自动收集所有标记了 LifecycleRegistration 的静态变量
 inventory::collect!(LifecycleRegistration);
 
-/// Builds the lifecycle implementation index: implementing type -> matching registration list (used
+/// Builds the lifecycle implementation index: implementing type -> matching registration (used
 /// locally during startup)
 ///
 /// Lets the assembly flow query directly by the component's concrete type and avoid a linear scan
 /// over all registrations. A concrete type has at most one `ComponentLifecycle` implementation
-/// (guaranteed by coherence); the index value is a list to stay aligned with the trait
-/// implementation index structure.
+/// (guaranteed by coherence), so each type maps to a single registration.
 ///
 /// ---
 ///
-/// 构建生命周期实现索引：实现类型 → 匹配的注册列表（启动期局部使用）
+/// 构建生命周期实现索引：实现类型 → 对应的注册项（启动期局部使用）
 ///
 /// 供装配流程按组件具体类型直接查询，避免对全量注册的线性扫描。
-/// 一个具体类型至多一个 `ComponentLifecycle` 实现（coherence 保证），
-/// 索引值用列表以与 trait 实现索引结构对齐。
-pub(crate) fn build_lifecycle_index() -> HashMap<TypeId, Vec<&'static LifecycleRegistration>> {
-    let mut index: HashMap<TypeId, Vec<&'static LifecycleRegistration>> = HashMap::new();
+/// 一个具体类型至多一个 `ComponentLifecycle` 实现（coherence 保证），故每个类型只映射单个注册项。
+pub(crate) fn build_lifecycle_index() -> HashMap<TypeId, &'static LifecycleRegistration> {
+    let mut index = HashMap::new();
     for reg in inventory::iter::<LifecycleRegistration> {
-        index.entry(reg.impl_type_id).or_default().push(reg);
+        index.insert(reg.impl_type_id, reg);
     }
     index
 }

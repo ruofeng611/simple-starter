@@ -33,7 +33,6 @@ use axum::Router;
 use simple_starter_core::anyhow::Context;
 use simple_starter_core::tracing::{Level, info};
 use simple_starter_core::{ComponentContainer, anyhow};
-use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use tower_http::trace::{DefaultMakeSpan, DefaultOnRequest, DefaultOnResponse, TraceLayer};
@@ -84,11 +83,11 @@ pub(crate) async fn build_and_serve(
     }
 
     // === 阶段 3: 应用 base_path ===
-    let mut router = if let Some(ref base) = web_config.base_path {
-        info!("Mounting routes under base path: {}", base);
-        Router::new().nest(base, router)
-    } else {
+    let mut router = if web_config.base_path.is_empty() {
         router
+    } else {
+        info!("Mounting routes under base path: {}", web_config.base_path);
+        Router::new().nest(&web_config.base_path, router)
     };
 
     // === 阶段 4: 应用外部中间件 ===
@@ -105,22 +104,18 @@ pub(crate) async fn build_and_serve(
             .on_response(DefaultOnResponse::new().level(log_level)),
     );
 
-    // === 阶段 6: 构建监听地址与监听器 ===
-    let addr: SocketAddr = format!("{}:{}", web_config.binding, web_config.port)
-        .parse()
-        .with_context(|| {
-            format!(
-                "Invalid host:port configuration: {}:{}",
-                web_config.binding, web_config.port
-            )
-        })?;
-
-    // 监听器工厂由 WebPlugin 在收尾期从组件仓库获取后注入（默认直连绑定或用户覆盖实现）
+    // === 阶段 6: 构建监听器 ===
+    // 监听器工厂由 WebPlugin 在收尾期从组件仓库获取后注入（默认直连绑定或用户覆盖实现）；
+    // 原始 binding/port 交给工厂绑定，启动日志记录实际监听地址，local_addr 失败时回退配置值
     let factory = registry.take_listener_factory();
     let listener = factory.bind(&web_config.binding, web_config.port).await?;
+    let listen_addr = listener
+        .local_addr()
+        .map(|addr| addr.to_string())
+        .unwrap_or_else(|_| format!("{}:{}", web_config.binding, web_config.port));
 
     let scheme = registry.server_scheme();
-    info!("Server listening on {}://{}", scheme, addr);
+    info!("Server listening on {}://{}", scheme, listen_addr);
 
     // === 阶段 7: 启动 Axum 服务 ===
     axum::serve(listener, router)

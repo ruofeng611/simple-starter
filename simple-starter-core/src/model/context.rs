@@ -68,7 +68,7 @@ use toml::Value;
 /// 接收取消令牌（CancellationToken），返回一个可执行的 Future。
 /// 用于将后台任务注入到运行时中。
 pub(crate) type TaskSpawnsFactory =
-    Box<dyn FnOnce(CancellationToken) -> BoxFuture<anyhow::Result<()>> + Send>;
+    Box<dyn FnOnce(CancellationToken) -> BoxFuture<'static, anyhow::Result<()>> + Send>;
 
 /// Application context
 ///

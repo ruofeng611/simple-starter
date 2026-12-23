@@ -61,9 +61,6 @@ pub use web_plugin::WebPlugin;
 // 重新导出 axum，方便下游使用，保持版本一致
 pub use axum;
 
-// 路由注册相关
-pub use router::router_factory::RouteFactory;
-
 // Web 宏重导出（依赖方无需直接依赖 simple-starter-macro）
 pub use simple_starter_macro::{
     delete, delete_mapping, get, get_mapping, json_response, post, post_mapping, put, put_mapping,
@@ -71,9 +68,19 @@ pub use simple_starter_macro::{
 };
 
 // 扩展注册表（供其他插件注册中间件、路由修改器）与监听器工厂扩展点
-pub use web_extension::{DefaultTcpListenerFactory, TcpListenerFactory, WebExtensionRegistry};
+pub use web_extension::{TcpListenerFactory, WebExtensionRegistry};
 
 // 错误处理与响应封装
 pub use support::app_web_error::SimpleAppWebError;
 pub use support::json_response::JsonResponse;
 pub use support::json_response::process_data;
+
+/// Macro-generated route registrations. Not part of the user-facing API.
+///
+/// ---
+///
+/// 宏生成的路由注册项，不属于面向用户的公开 API。
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::router::router_factory::RouteFactory;
+}

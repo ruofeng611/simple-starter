@@ -47,8 +47,11 @@ type MiddlewareApplier = Box<dyn FnOnce(Router) -> Router + Send>;
 
 /// TCP listener factory.
 ///
-/// Responsible for building a `TcpListener` from a listen address and port. The default implementation [`DefaultTcpListenerFactory`] binds directly;
-/// users can register a component that provides a custom implementation such as TLS/HTTPS or Unix Domain Socket (which automatically overrides the default implementation).
+/// Responsible for building a `TcpListener` from the configured host and port. The configured values are passed as-is
+/// (including host names and port `0`); custom implementations can resolve host names, assign an ephemeral port, or
+/// provide TLS/HTTPS or Unix Domain Socket support (which automatically overrides the default implementation).
+/// The default implementation parses the configured `host:port` as a socket address and binds directly. After binding,
+/// the server logs the actual local address from `TcpListener::local_addr()`.
 ///
 /// # Usage
 /// Implement this trait and register the implementation as a component to override the default implementation automatically (the default implementation uses conditional registration and steps aside once a user implementation is provided):
@@ -76,8 +79,10 @@ type MiddlewareApplier = Box<dyn FnOnce(Router) -> Router + Send>;
 ///
 /// TCP 监听器工厂。
 ///
-/// 负责将监听地址与端口构建为 `TcpListener`。默认实现 [`DefaultTcpListenerFactory`] 为直连绑定，
-/// 用户可通过注册组件提供 TLS/HTTPS、Unix Domain Socket 等自定义实现（自动覆盖默认实现）。
+/// 负责将配置的监听主机与端口构建为 `TcpListener`。配置值原样传入
+/// （包括主机名与端口 `0`）；自定义实现可解析主机名、分配临时端口，或提供 TLS/HTTPS、
+/// Unix Domain Socket 支持（自动覆盖默认实现）。默认实现按 `host:port` 解析为套接字地址后直连绑定。
+/// 绑定完成后，服务端使用 `TcpListener::local_addr()` 记录实际监听地址。
 ///
 /// # 使用方式
 /// 实现本 trait 并注册为组件，即可自动覆盖默认实现（默认实现带条件注册，用户提供实现时自动退位）：
@@ -102,27 +107,29 @@ type MiddlewareApplier = Box<dyn FnOnce(Router) -> Router + Send>;
 /// ```
 #[async_trait::async_trait]
 pub trait TcpListenerFactory: Injectable {
-    /// Builds the listener for the given address and port.
+    /// Builds the listener for the configured host and port (passed as-is; port `0` leaves port
+    /// selection to the implementation or OS).
     ///
     /// ---
     ///
-    /// 按地址与端口构建监听器。
+    /// 按配置的主机与端口构建监听器（原样传入；端口 `0` 由实现或操作系统选择端口）。
     async fn bind(&self, host: &str, port: u16) -> anyhow::Result<TcpListener>;
 }
 
 /// Default TCP listener factory.
 ///
-/// Binds a TCP listener directly. Participates in component assembly through conditional registration: when the user provides
+/// Binds a TCP listener directly from the configured `host:port` socket address. Participates in component assembly
+/// through conditional registration: when the user provides
 /// no [`TcpListenerFactory`] implementation this default implementation is registered; otherwise it steps aside in favor of the user implementation.
 ///
 /// ---
 ///
 /// 默认 TCP 监听器工厂。
 ///
-/// 直接绑定 TCP 监听。以条件注册方式参与组件装配：当用户未提供任何
+/// 按配置的 `host:port` 套接字地址直接绑定 TCP 监听。以条件注册方式参与组件装配：当用户未提供任何
 /// [`TcpListenerFactory`] 实现时注册本默认实现，否则自动退位让位给用户实现。
 #[simple_starter_macro::component(condition = simple_starter_core::ComponentCondition::on_missing_trait::<dyn TcpListenerFactory>())]
-pub struct DefaultTcpListenerFactory;
+pub(crate) struct DefaultTcpListenerFactory;
 
 #[simple_starter_macro::injectable]
 #[async_trait::async_trait]

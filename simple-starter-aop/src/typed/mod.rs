@@ -23,7 +23,7 @@ use std::future::Future;
 /// 实现是普通组件（`#[component]`）。代理按具体类型解析，并把 owned 参数元组和一次性 `next`
 /// 函数传给 `around`。advice 可以观察/修改参数，调用 `next`，再观察/修改强类型返回值。
 #[async_trait]
-pub trait Around: Send + Sync + 'static {
+pub trait Around {
     /// Runs around one method call
     ///
     /// `A` is the tuple of the original arguments (all `Clone + Debug + Send + Sync + 'static`),

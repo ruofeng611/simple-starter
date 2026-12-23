@@ -288,7 +288,7 @@ impl DefinitionSet {
 ///
 /// 转换器按 [`order`](Self::order) 升序执行，相同 order 保持注册顺序（即插件拓扑序）。
 /// 整集只应用一遍——转换器不能依赖"另一个转换器在后续轮次看到自己的产出"。
-pub trait DefinitionTransformer: Send + Sync {
+pub trait DefinitionTransformer: Send {
     /// Unique transformer name (used for duplicate detection and error context)
     ///
     /// ---

@@ -153,6 +153,7 @@ impl Plugin for WebPlugin {
             [web]
             port = 8080
             binding = "0.0.0.0"
+            base_path = ""
             log_include_headers = false
         };
         Value::Table(table)

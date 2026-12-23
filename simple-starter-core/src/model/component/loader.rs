@@ -574,7 +574,7 @@ struct CreationGraph {
 async fn run_creation(
     plan: LoadPlan,
     container: &Arc<ComponentContainer>,
-    config: &Value,
+    config: &Arc<Value>,
 ) -> anyhow::Result<()> {
     // 1. 建图：展开三类依赖为边（依赖项 → 依赖者）
     let graph = build_creation_graph(&plan)?;
@@ -780,7 +780,7 @@ async fn create_one(
     container: &Arc<ComponentContainer>,
     name: &str,
     plan: &LoadPlan,
-    config: &Value,
+    config: &Arc<Value>,
 ) -> anyhow::Result<()> {
     let mut processor = container
         .repository
@@ -789,10 +789,9 @@ async fn create_one(
         .remove(name)
         .ok_or_else(|| anyhow!("Component '{}' not found in repository", name))?;
 
-    // create 回调经 Arc<ComponentContainer> 访问容器做构造器注入，
-    // 配置以 Arc 克隆传入（配置组件反序列化使用）
+    // create 回调借用容器与配置（构造器注入与配置组件反序列化使用，无需克隆 Arc）
     let create_result = processor
-        .create(Arc::clone(container), Arc::new(config.clone()))
+        .create(container, config)
         .await
         .with_context(|| format!("Failed to create component: {}", name));
     container
@@ -886,14 +885,13 @@ async fn init_one(container: &ComponentContainer, name: &str) -> anyhow::Result<
 /// （回调内可能再次查询容器），无需 temporarily remove。
 fn resolve_lifecycle(
     container: &ComponentContainer,
-    lifecycle_index: &HashMap<TypeId, Vec<&'static LifecycleRegistration>>,
+    lifecycle_index: &HashMap<TypeId, &'static LifecycleRegistration>,
     key: &ComponentKey,
 ) -> Option<Arc<dyn ComponentLifecycle>> {
     let processor = container.repository.get()?.get(key)?;
     // 声明类型：切面代理下仍是原类型 T，生命周期注册按 T 登记
-    let regs = lifecycle_index.get(&processor.declared_type_id())?;
+    let reg = lifecycle_index.get(&processor.declared_type_id())?;
     let arc_any = processor.get_declared_inner_arc_any()?;
-    let reg = regs.first()?;
     Some((reg.accessor)(arc_any))
 }
 

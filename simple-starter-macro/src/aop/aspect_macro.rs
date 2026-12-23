@@ -132,7 +132,7 @@ pub(crate) fn aspect_on_impl(args: TokenStream, mut item: ItemImpl) -> syn::Resu
         .zip(advice_fields.iter())
         .map(|(advice_ty, field)| {
             quote! {
-                let #field = ::simple_starter_aop::resolve_advice::<#advice_ty>(container)?;
+                let #field = ::simple_starter_aop::__private::resolve_advice::<#advice_ty>(container)?;
             }
         });
     let advice_type_ids = advice_types
@@ -169,14 +169,14 @@ pub(crate) fn aspect_on_impl(args: TokenStream, mut item: ItemImpl) -> syn::Resu
 
         #(#advice_anchors)*
 
-        ::simple_starter_aop::submit! {
-            ::simple_starter_aop::AspectRegistration {
+        ::simple_starter_core::submit! {
+            ::simple_starter_aop::__private::AspectRegistration {
                 target_type: ::std::any::TypeId::of::<#self_ty>(),
                 advice_types: &[#(#advice_type_ids),*],
                 advice_names: &[#(#advice_names_lits),*],
                 wrap: |inner, component_name| {
                     ::std::boxed::Box::new(
-                        ::simple_starter_aop::ProxyProcessor::<#self_ty, #proxy_ident>::new(
+                        ::simple_starter_aop::__private::ProxyProcessor::<#self_ty, #proxy_ident>::new(
                             inner,
                             |inner: ::std::sync::Arc<#self_ty>,
                              container: &::simple_starter_core::ComponentContainer,

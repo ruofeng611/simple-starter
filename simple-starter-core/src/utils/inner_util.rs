@@ -132,7 +132,7 @@ pub(crate) fn build_component_indexes(
 /// ---
 ///
 /// 获取类型的简短名称（去掉命名空间）
-pub(crate) fn get_short_type_name<T: ?Sized + 'static>() -> String {
+pub(crate) fn get_short_type_name<T: ?Sized>() -> String {
     let full_name = std::any::type_name::<T>();
     full_name
         .split("::")

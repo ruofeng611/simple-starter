@@ -14,7 +14,7 @@
 
 路由定义分散在各模块的 Controller 中，启动时**自动收集聚合**，无需在 `main` 集中挂载：
 
-1. 路由宏（`#[get]`、`#[rest_controller]` 等）在编译期把 handler 包装为 `RouteFactory`（`fn(&ComponentContainer) -> Router`，路由构建时查询 `State` 组件），通过 `inventory` 静态收集。
+1. 路由宏（`#[get]`、`#[rest_controller]` 等）在编译期把 handler 包装为 `RouteFactory`（`fn(&ComponentContainer) -> Router`，路由构建时查询 `State` 组件），通过 `inventory` 静态收集（注册代码使用隐藏的 `__private::RouteFactory`）。
 2. `WebPlugin::finalize` 阶段消费 `WebExtensionRegistry`，注册延迟构建的后台任务。
 3. 服务启动时（`build_and_serve`）遍历 inventory 中全部 `RouteFactory`，`router.merge(...)` 合并为完整 Router。
 
@@ -27,8 +27,8 @@
 3. 挂载 `base_path`（如 `/api`）
 4. 应用外部中间件（业务层，扩展点）
 5. 应用框架自带 `TraceLayer`（日志追踪，`logger.level` 控制级别）
-6. 构建监听器（`TcpListenerFactory`，可自定义 TLS/UDS）
-7. 启动 `axum::serve`，优雅退出监听 `CancellationToken`
+6. 通过 `TcpListenerFactory` 构建监听器（原样接收配置的 `binding`/`port`，自定义实现可解析主机名或使用端口 0；可自定义 TLS/UDS）
+7. 启动 `axum::serve`（启动日志记录实际 `local_addr()`），优雅退出监听 `CancellationToken`
 
 ### 3. 插件生命周期
 
@@ -39,7 +39,7 @@
 
 ### 4. Controller 参数重写原理
 
-`#[rest_controller]` 把方法**改写为两段**：原方法保留（Axum 提取器参数重写为裸类型，如 `Path(id): Path<i64>` → `id: i64`），另生成一个路由 handler（保留提取器参数形式）负责从 `State<Arc<Controller>>` 取组件并调用原方法，返回值自动用 `Json<T>` 包裹。
+`#[rest_controller]` 把每个映射方法改写为两段：原方法保留业务可见参数并去掉提取器外层——显式的单元素元组结构体解构（如 `Path(id): Path<i64>` → `id: i64`，嵌套 `Path((a, b)): Path<(i64, String)>` → `(a, b): (i64, String)`）总是拆为内部模式与类型；普通标识符（如 `payload: Json<T>`）仅对 `Path`/`Query`/`Json`/`Form` 拆包，其他类型原样透传；不支持的非标识符参数模式直接编译报错。另在独立 `const` 块中生成固定名为 `__handler` 的路由 handler，显式绑定原始提取器参数，从 `State<Arc<Controller>>` 取控制器、调用改写后的原方法，并自动用 `Json<T>` 包裹返回值。
 
 ## 二、导出的用户可用组件与宏
 
@@ -151,7 +151,7 @@ SimpleAppWebError::new(400, "无效的学生id")
 
 #### TcpListenerFactory（监听器扩展）
 
-默认实现直连 TCP 绑定。实现该 trait 并注册组件即可覆盖（默认实现带条件注册，用户提供实现时自动退位）：
+默认实现直连 TCP 绑定。实现该 trait 并注册组件即可覆盖（默认实现带条件注册，用户提供实现时自动退位）。`WebPlugin` 将配置的 `web.binding` 与 `web.port` 原样传给 `bind`（不提前解析套接字地址，主机名与 `port = 0` 交由工厂/操作系统处理），并记录 `listener.local_addr()` 得到的实际监听地址（获取失败时回退为 `binding:port`）：
 
 ```rust
 #[simple_starter_core::component]
@@ -229,6 +229,6 @@ fn main() {
 [web]
 port = 8080                 # 监听端口
 binding = "0.0.0.0"         # 绑定地址
-base_path = "/api"          # 全局路径前缀（可选，所有路由挂载其下）
+base_path = "/api"          # 全局路径前缀（空字符串不挂载，缺省为空）
 log_include_headers = false # 是否在 Trace 日志中记录请求/响应头
 ```

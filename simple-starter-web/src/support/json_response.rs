@@ -249,12 +249,18 @@ where
             }
 
             // 返回 JSON 响应
+            let SimpleAppWebError {
+                code,
+                message,
+                data,
+                ..
+            } = err;
             JsonResponse {
-                code: err.code(),
-                message: err.message(),
+                code,
+                message,
                 service_name,
                 function_name: function_name_string,
-                data: err.into_error_data(),
+                data,
             }
         }
     }

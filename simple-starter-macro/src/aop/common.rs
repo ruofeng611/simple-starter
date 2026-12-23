@@ -296,19 +296,19 @@ pub(crate) fn resolve_advice_bindings(
         .collect()
 }
 
-/// Generates `Arc::clone` local bindings for the resolved advice components.
+/// Generates borrow bindings for the resolved advice components.
 ///
 /// ---
 ///
-/// 为解析出的 advice 组件生成 `Arc::clone` 局部绑定语句。
-pub(crate) fn advice_clone_statements(bindings: &[AdviceBinding]) -> Vec<TokenStream2> {
+/// 为解析出的 advice 组件生成借用绑定语句。
+pub(crate) fn advice_borrow_statements(bindings: &[AdviceBinding]) -> Vec<TokenStream2> {
     bindings
         .iter()
         .map(|binding| {
             let local = &binding.local;
             let field = &binding.field;
             quote! {
-                let #local = ::std::sync::Arc::clone(&self.#field);
+                let #local = &*self.#field;
             }
         })
         .collect()

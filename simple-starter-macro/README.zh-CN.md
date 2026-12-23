@@ -28,7 +28,7 @@ struct UserService { /* ... */ }
 
 // 构造元数据：依赖列表 + 构造闭包 + 生命周期闭包
 ::simple_starter_core::submit! {
-    ::simple_starter_core::ComponentProcessorFactory {
+    ::simple_starter_core::__private::ComponentProcessorFactory {
         type_id: ::std::any::TypeId::of::<UserService>(),
         dependencies: &[],
         trait_dependencies: &[],
@@ -47,7 +47,7 @@ struct UserService { /* ... */ }
 }
 ```
 
-应用启动时遍历 inventory 收集到的全部 `ComponentProcessorFactory`，完成注册、条件过滤、拓扑排序与创建。`type_id` 是该工厂产出的声明类型（`TypeId::of::<T>()`），供定义期元数据、切面类型匹配与安装期一致性校验使用；组件被切面代理包装后，运行期实例类型与声明类型可以不同。
+应用启动时遍历 inventory 收集到的全部组件注册项，完成注册、条件过滤、拓扑排序与创建。`type_id` 是该工厂产出的声明类型（`TypeId::of::<T>()`），供定义期元数据、切面类型匹配与安装期一致性校验使用；组件被切面代理包装后，运行期实例类型与声明类型可以不同。
 
 ### 2. 绝对路径引用运行时
 
@@ -338,4 +338,4 @@ impl StudentController {
 }
 ```
 
-展开后：`StudentController` 注册为组件并注入 `StudentService`；`#[rest_controller]` 为方法生成 Axum 路由 handler 并注册 `RouteFactory`；`#[security_controller]` + `#[security_resource]` 注册 `ResourceEntry` 安全资源。
+展开后：`StudentController` 注册为组件并注入 `StudentService`；`#[rest_controller]` 为方法生成 Axum 路由 handler 并通过隐藏的 `__private::RouteFactory` 注册路由；`#[security_controller]` + `#[security_resource]` 注册 `ResourceEntry` 安全资源。

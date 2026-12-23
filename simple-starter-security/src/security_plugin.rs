@@ -35,7 +35,7 @@ pub trait BasePathProvider: Injectable {
 /// Default base path provider.
 ///
 /// Deserialized as a configuration component from the `web` node in TOML; the base path is taken from
-/// `web.base_path`, and an empty string is returned when it is not configured.
+/// `web.base_path` (defaults to an empty string in the Web plugin default configuration).
 ///
 /// It joins the component assembly through conditional registration: this default implementation is registered when
 /// the user provides no [`BasePathProvider`] implementation, and otherwise automatically steps aside in favor of the
@@ -45,28 +45,43 @@ pub trait BasePathProvider: Injectable {
 ///
 /// 默认基础路径提供者。
 ///
-/// 作为配置组件从 TOML 的 `web` 节点反序列化，基础路径取自 `web.base_path`，
-/// 若未配置则返回空字符串。
+/// 作为配置组件从 TOML 的 `web` 节点反序列化，基础路径取自 `web.base_path`
+/// （Web 插件默认配置中缺省为空字符串）。
 ///
 /// 以条件注册方式参与组件装配：当用户未提供任何 [`BasePathProvider`] 实现时注册本默认实现，
 /// 否则自动退位让位给用户实现。
 #[derive(Deserialize)]
 #[simple_starter_macro::configuration(prefix = "web", condition = simple_starter_core::ComponentCondition::on_missing_trait::<dyn BasePathProvider>())]
 pub struct DefaultBasePathProvider {
-    /// Global API path prefix (bound to the `web.base_path` configuration); `None` when it is not configured.
+    /// Global API path prefix (bound to the `web.base_path` configuration).
     ///
     /// ---
     ///
-    /// 全局 API 路径前缀（对应配置 `web.base_path`），未配置时为 None
+    /// 全局 API 路径前缀（对应配置 `web.base_path`）
     #[serde(default)]
-    pub base_path: Option<String>,
+    pub base_path: String,
 }
 
 #[simple_starter_macro::injectable]
 impl BasePathProvider for DefaultBasePathProvider {
     fn base_path(&self) -> String {
-        self.base_path.clone().unwrap_or_default()
+        self.base_path.clone()
     }
+}
+
+/// Security plugin configuration (`[security]`).
+///
+/// ---
+///
+/// 安全插件配置（`[security]`）
+#[derive(Deserialize)]
+struct SecurityConfig {
+    /// Whether to log security warnings (disabled by default in the plugin default configuration).
+    ///
+    /// ---
+    ///
+    /// 是否打印安全警告日志（插件默认配置中缺省关闭）
+    log_warn: bool,
 }
 
 /// The Security plugin.
@@ -224,28 +239,30 @@ impl Plugin for SecurityPlugin {
     /// 从组件容器获取四个协作接口实例（默认实现经条件注册保证存在、用户实现存在时自动退位），
     /// 构建资源映射表与安全中间件状态，并注册到 WebPlugin 的 `WebExtensionRegistry`。
     async fn components_ready(&mut self, ctx: &mut AppContext) -> anyhow::Result<()> {
-        // 读取是否打印警告日志的配置（经 AppContext）
+        // 读取是否打印警告日志的配置（经 AppContext；缺省值由插件默认配置提供）
         let log_warn = ctx
-            .get_config_value_by_path("security.log_warn")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+            .get_config_to_struct::<SecurityConfig>("security")?
+            .log_warn;
 
-        // 提前 clone 容器 Arc（避免与下方 registry 可变借用重叠）
-        let container = ctx.container().clone();
+        // 获取组件（默认实现按条件注册保证存在；UserInfoProvider 无默认实现，获取失败降级为 None），
+        // 容器借用在此结束，再可变借用扩展注册表
+        let (base_path_provider, permission_checker, error_handler, user_info_provider) = {
+            let container = ctx.container();
+            (
+                container.get_component_by_trait::<dyn BasePathProvider>()?,
+                container.get_component_by_trait::<dyn PermissionChecker>()?,
+                container.get_component_by_trait::<dyn SecurityErrorHandler>()?,
+                container
+                    .get_component_by_trait::<dyn UserInfoProvider>()
+                    .ok(),
+            )
+        };
 
         let registry = ctx
             .get_extension_mut::<WebExtensionRegistry>()
             .ok_or_else(|| {
                 anyhow::anyhow!("WebExtensionRegistry not found. Did WebPlugin assemble?")
             })?;
-
-        // 获取组件：默认实现按条件注册保证存在；UserInfoProvider 无默认实现，获取失败降级为 None（拒绝所有请求）
-        let base_path_provider = container.get_component_by_trait::<dyn BasePathProvider>()?;
-        let permission_checker = container.get_component_by_trait::<dyn PermissionChecker>()?;
-        let error_handler = container.get_component_by_trait::<dyn SecurityErrorHandler>()?;
-        let user_info_provider = container
-            .get_component_by_trait::<dyn UserInfoProvider>()
-            .ok();
 
         // 构建资源映射表：path_pattern -> (HTTP_METHOD -> resource_id)
         let base_path = base_path_provider.base_path();
@@ -287,7 +304,7 @@ impl Plugin for SecurityPlugin {
 
         registry.add_middleware(move |router| {
             router.layer(axum::middleware::from_fn_with_state(
-                state.clone(),
+                state,
                 security_middleware,
             ))
         });

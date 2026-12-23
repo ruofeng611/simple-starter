@@ -127,7 +127,7 @@ fn component_on_struct(args: TokenStream, input: TokenStream) -> TokenStream {
         }
     };
     let create_fn_impl = quote! {
-        Box::new(move |container: std::sync::Arc<::simple_starter_core::ComponentContainer>, _config: std::sync::Arc<::simple_starter_core::toml::Value>| -> ::simple_starter_core::BoxFuture<::simple_starter_core::anyhow::Result<#struct_name>> {
+        Box::new(move |container: &std::sync::Arc<::simple_starter_core::ComponentContainer>, _config: &std::sync::Arc<::simple_starter_core::toml::Value>| {
             Box::pin(async move {
                 #instance_construct
                 Ok(instance)
@@ -135,12 +135,12 @@ fn component_on_struct(args: TokenStream, input: TokenStream) -> TokenStream {
         })
     };
 
-    // init 闭包接收 Arc<T> 共享引用：对应用户方法签名 `async fn init(&self)`，
+    // init 闭包借用 Arc<T> 共享引用：对应用户方法签名 `async fn init(&self)`，
     // 实例所有权仍由组件仓库持有；destroy 闭包则接收所有权实例（见下方）
     let init_fn_impl = if let Some(method) = init_method {
         let method_ident = Ident::new(&method, Span::call_site());
         quote! {
-            Some(Box::new(|c: std::sync::Arc<#struct_name>| -> ::simple_starter_core::BoxFuture<::simple_starter_core::anyhow::Result<()>> {
+            Some(Box::new(|c: &std::sync::Arc<#struct_name>| {
                 Box::pin(async move {
                     let _ = c.#method_ident().await?;
                     Ok(())
@@ -156,7 +156,7 @@ fn component_on_struct(args: TokenStream, input: TokenStream) -> TokenStream {
     let destroy_fn_impl = if let Some(method) = destroy_method {
         let method_ident = Ident::new(&method, Span::call_site());
         quote! {
-            Some(Box::new(|c: #struct_name| -> ::simple_starter_core::BoxFuture<::simple_starter_core::anyhow::Result<()>> {
+            Some(Box::new(|c: #struct_name| -> ::simple_starter_core::BoxFuture<'static, ::simple_starter_core::anyhow::Result<()>> {
                 Box::pin(async move {
                     let _ = c.#method_ident().await?;
                     Ok(())
@@ -176,7 +176,7 @@ fn component_on_struct(args: TokenStream, input: TokenStream) -> TokenStream {
     // 5. 生成 Inventory 注册代码
     let inventory_impl = quote! {
         ::simple_starter_core::submit! {
-            ::simple_starter_core::ComponentProcessorFactory {
+            ::simple_starter_core::__private::ComponentProcessorFactory {
                 type_id: ::std::any::TypeId::of::<#struct_name>(),
                 dependencies: &[#(#dependencies_names),*],
                 trait_dependencies: &[#(#trait_dependency_type_ids),*],

@@ -119,6 +119,8 @@ use std::pin::Pin;
 /// Boxed type for asynchronous futures
 ///
 /// Used to return asynchronous tasks from trait objects or dynamic dispatch.
+/// - `'a`: allows the future to borrow inputs (e.g. the component creation callback borrows the
+///   container and configuration).
 /// - `Pin<Box<...>>`: a future pinned at a fixed location on the heap.
 /// - `Send`: allows moving across threads.
 ///
@@ -127,9 +129,10 @@ use std::pin::Pin;
 /// 异步 Future 的装箱类型
 ///
 /// 用于在 Trait 对象或动态分发中返回异步任务。
+/// - `'a`: 允许 Future 借用入参（如组件创建回调借用容器与配置）。
 /// - `Pin<Box<...>>`: 也就是堆上的固定位置 Future。
 /// - `Send`: 允许跨线程移动。
-pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 // 1. 基础依赖重导出
 pub use anyhow; // 用于统一的 Result<T, anyhow::Error> 错误处理
@@ -143,18 +146,16 @@ pub use tracing; // 用于日志记录 (info!, error!, debug! 等)
 /// ---
 ///
 /// 对 `inventory::submit!` 的包装，隔离依赖宏展开中与使用方无关的 `unexpected_cfgs` 诊断。
+#[doc(hidden)]
 #[macro_export]
 macro_rules! submit {
     ($($value:tt)*) => {
         #[allow(unexpected_cfgs)]
         const _: () = {
-            $crate::__inventory_submit! { $($value)* }
+            $crate::__private::__inventory_submit! { $($value)* }
         };
     };
 }
-
-#[doc(hidden)]
-pub use inventory::submit as __inventory_submit;
 
 // 2. 核心宏重导出（依赖方无需直接依赖 simple-starter-macro）
 pub use simple_starter_macro::{
@@ -166,10 +167,8 @@ pub use application::Application; // 应用程序启动入口
 
 // 4. 组件与插件系统
 pub use model::component::ComponentContainer; // 组件容器（组件查询）
-pub use model::component::ComponentProcessorFactory; // 组件工厂（宏生成使用）
 pub use model::component::ComponentWrapper; // 组件包装器
-pub use model::component::TraitObjAccessorFn; // trait object 访问器签名（宏生成使用）
-pub use model::component::{CreateFn, DestroyFn, InitFn}; // 组件生命周期函数签名（宏生成使用）
+pub use model::component::{CreateFn, DestroyFn, InitFn}; // 组件生命周期函数签名
 pub use model::context::AppContext; // 应用上下文（插件就绪/收尾期与钩子的协作面）
 pub use model::context::global_context::{app_config, app_container}; // 全局上下文快照（无上下文传播场景的只读访问点；需 [app] enable_global_snapshot = true）
 pub use model::extensions::Extensions; // 扩展存储（插件 assemble 阶段的唯一协作面）
@@ -180,11 +179,9 @@ pub use utils::core_util::{get_config_to_struct, get_config_value_by_path}; // �
 
 // 6. Trait object 注入支持
 pub use model::component::Injectable; // 可注入 trait 的 super_trait
-pub use model::component::PrimaryRegistration; // primary 实例注册（宏生成使用）
-pub use model::component::TraitImplRegistration; // trait 实现注册（宏生成使用）
 
-// 7. 容器级生命周期（全部就绪 / 销毁之前，宏生成使用）
-pub use model::component::{ComponentLifecycle, LifecycleAccessorFn, LifecycleRegistration};
+// 7. 容器级生命周期
+pub use model::component::ComponentLifecycle;
 
 // 8. 条件注册支持
 pub use model::condition::{ComponentCondition, ConditionContext}; // 组件条件声明与评估上下文
@@ -195,8 +192,8 @@ pub use utils::core_util::LogExpectExt; // 扩展 Result/Option 的 log_expect �
 pub use utils::core_util::TomlConfigError; // 配置读取错误
 
 // 10. 事件系统
-pub use event::app_event::{AppEvent, EventAdapterFn, EventListenerRegistration}; // 事件标记 trait 与监听器注册（宏生成使用）
-pub use event::event_listener::{AnyEventListener, EventListener, TypedListenerAdapter}; // 监听器与适配器
+pub use event::app_event::AppEvent; // 事件标记 trait
+pub use event::event_listener::EventListener; // 监听器 trait
 pub use event::event_publisher::{EventPublisher, EventPublisherExt}; // 发布器 trait 与类型化便捷扩展
 
 // 11. 组件定义扩展（插件装配期注册定义转换器，加载前塑形组件定义）
@@ -205,3 +202,19 @@ pub use model::component::{
     ComponentConstructor, ComponentDefinition, DefinitionSet, DefinitionTransformer,
     DefinitionTransformerRegistry,
 }; // 组件定义、定义集、转换器及装配期注册表
+
+/// Macro-generated registrations and shared plumbing. Not part of the user-facing API.
+///
+/// ---
+///
+/// 宏生成的注册项与共用基础设施，不属于面向用户的公开 API。
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::event::app_event::{EventAdapterFn, EventListenerRegistration};
+    pub use crate::event::event_listener::{AnyEventListener, TypedListenerAdapter};
+    pub use crate::model::component::{
+        ComponentProcessorFactory, LifecycleAccessorFn, LifecycleRegistration, PrimaryRegistration,
+        TraitImplRegistration, TraitObjAccessorFn,
+    };
+    pub use inventory::submit as __inventory_submit;
+}

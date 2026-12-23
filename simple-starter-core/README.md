@@ -14,7 +14,7 @@ English | [简体中文](README.zh-CN.md)
 
 A component is the smallest unit the framework manages. Every component goes through the full lifecycle:
 
-1. **Registration**: the `#[component]` / `#[provider]` / `#[configuration]` macros emit static registration metadata (`ComponentProcessorFactory`) at compile time, which `inventory` collects automatically (Rust has no reflection, so collection happens statically at compile time).
+1. **Registration**: the `#[component]` / `#[provider]` / `#[configuration]` macros emit static registration metadata at compile time, which `inventory` collects automatically (Rust has no reflection, so collection happens statically at compile time).
 2. **Conditional filtering**: every `condition` expression is evaluated during registration; anything that does not match takes no part in assembly.
 3. **Dependency ordering**: a directed graph is built from the three kinds of dependency a component can declare (name / trait / type), and Kahn's topological sort yields the creation order; if a dependency cycle exists the sorted result is shorter than the component count, so the framework reports an error together with the cycle path.
 4. **Creation**: constructors are invoked in dependency order, and fields that are not injected are filled with `Default::default()`.
@@ -29,7 +29,7 @@ Injection targets come in three shapes, and the way a dependency is declared det
 
 | Field/parameter shape | Injection semantics | Dependency declaration |
 |---|---|---|
-| `Arc<T>` (no name) | Injected by concrete type (primary first → short-name fast path → fall back to the unique instance of that type; custom names still match) | TypeId of the type |
+| `Arc<T>` (no name) | Injected by concrete type (primary first → single-instance fast path → short-name fast path → ambiguous/not-found fallback; custom names still match) | TypeId of the type |
 | `Arc<T>` (named) | Injected by exact component name | Component name |
 | `Arc<dyn Trait>` (no name) | Injected as the unique implementation of the trait (multiple implementations are an error) | TypeId of the trait |
 | `Arc<dyn Trait>` (named) | Injected as the given implementation via trait + name | Component name |
@@ -138,8 +138,9 @@ Component lookup and configuration reads all go through `AppContext` (`Applicati
 | `get_config_to_struct::<T>(&config, "prefix")` | Deserializes the configuration under a prefix into a struct |
 | `insert_extension(v)` / `get_extension::<T>()` / `get_extension_mut::<T>()` / `remove_extension::<T>()` | Extension context (an AnyMap) for passing collaboration data between plugins |
 | `add_task_spawn_factory_in_context(f)` | Registers an async background task (receives a CancellationToken and exits gracefully) |
-| `get_component::<T>()` | Fetches a component by type (primary first → short-name fast path → fall back to the unique instance) |
-| `get_component_by_name::<T, _>("name")` | Fetches a component by name |
+| `get_component::<T>()` | Fetches a component by type (primary first → single-instance fast path → short-name fast path → ambiguous/not-found fallback) |
+| `get_component_by_type::<T>()` | Returns all instances of the type (empty when none; uses the per-type index) |
+| `get_component_by_name::<T>("name")` | Fetches a component by name |
 | `get_component_by_trait::<dyn Trait>()` | Fetches the unique implementation of a trait |
 | `get_component_by_trait_and_name::<dyn Trait>("name")` | Fetches the given implementation via trait + name |
 | `get_components_by_trait::<dyn Trait>()` | Collects every implementation of the trait as `Vec<Arc<dyn Trait>>` |
@@ -250,7 +251,7 @@ pub trait FileParser: Injectable {
 }
 ```
 
-> Only traits that take part in injection need this bound. Container-level periodic callbacks (`ComponentLifecycle`) and event listeners (`EventListener` / `AnyEventListener`) do not take part in trait injection; they use `Any + Send + Sync` directly as their supertrait and do not extend `Injectable`.
+> Only traits that take part in injection need this bound. Container-level periodic callbacks (`ComponentLifecycle`) and event listeners (`EventListener`) do not take part in trait injection; they use `Any + Send + Sync` directly as their supertrait and do not extend `Injectable`.
 
 ### 6. ComponentCondition (conditional registration)
 
@@ -294,7 +295,7 @@ struct LoginService {
 }
 impl LoginService {
     async fn login(&self) -> anyhow::Result<()> {
-        self.publisher.publish_event(UserLoginEvent { user_id: "1".into() }).await
+        self.publisher.publish_event(&UserLoginEvent { user_id: "1".into() }).await
     }
 }
 ```

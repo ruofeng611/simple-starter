@@ -418,7 +418,7 @@ pub async fn security_middleware(
             .forbidden(
                 &parts,
                 &SecurityError::UserDisabled {
-                    user_id: user_ctx.user_id.clone(),
+                    user_id: user_ctx.user_id,
                 },
             )
             .await;
@@ -432,7 +432,7 @@ pub async fn security_middleware(
             .forbidden(
                 &parts,
                 &SecurityError::UserExpired {
-                    user_id: user_ctx.user_id.clone(),
+                    user_id: user_ctx.user_id,
                 },
             )
             .await;
@@ -498,7 +498,7 @@ pub async fn security_middleware(
             .forbidden(
                 &parts,
                 &SecurityError::PermissionDenied {
-                    user_id: user_ctx.user_id.clone(),
+                    user_id: user_ctx.user_id,
                     resource_id: resource_id.to_string(),
                 },
             )

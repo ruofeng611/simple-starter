@@ -36,17 +36,16 @@ pub trait EventListener<E: AppEvent>: Any + Send + Sync {
 
 /// Internal uniform-dispatch trait (non-generic, erasable).
 ///
-/// The publisher stores all listeners uniformly as `Arc<dyn AnyEventListener>`,
-/// buckets them by the event type `TypeId`, and restores the concrete event
-/// when dispatching.
+/// The publisher stores all listeners uniformly as `Box<dyn AnyEventListener>`
+/// (the index holds them inside a snapshot `Arc`), buckets them by the event type
+/// `TypeId`, and restores the concrete event when dispatching.
 ///
 /// ---
 ///
 /// 内部统一分派 trait（非泛型，可擦除）。
 ///
-/// 发布器以 `Arc<dyn AnyEventListener>` 统一存储全部监听器，
-/// 按事件类型 `TypeId` 分桶后在分派时还原为具体事件。
-#[async_trait]
+/// 发布器以 `Box<dyn AnyEventListener>` 统一存储全部监听器（外层索引位于快照
+/// `Arc` 内），按事件类型 `TypeId` 分桶后在分派时还原为具体事件。
 pub trait AnyEventListener: Any + Send + Sync {
     /// Returns the concrete type of the listened event (the publisher's bucket index key).
     ///
@@ -60,42 +59,44 @@ pub trait AnyEventListener: Any + Send + Sync {
     /// ---
     ///
     /// 以类型擦除形式处理事件。
-    fn on_event_any(&self, event: Arc<dyn Any + Send + Sync>) -> BoxFuture<anyhow::Result<()>>;
+    fn on_event_any<'a>(&'a self, event: &'a (dyn Any + Sync))
+    -> BoxFuture<'a, anyhow::Result<()>>;
 }
 
 /// Bridging adapter from a generic listener to the uniform-dispatch interface.
 ///
 /// Constructed by the adapter generated from the `#[event_listener]` macro: it
-/// wraps an `Arc<dyn EventListener<E>>` as an `Arc<dyn AnyEventListener>`.
+/// holds an `Arc<dyn EventListener<E>>` (the strong reference to the component
+/// instance) and is stored by the publisher as a `Box<dyn AnyEventListener>`.
 ///
 /// ---
 ///
 /// 泛型监听器到统一分派接口的桥接适配器。
 ///
-/// 由 `#[event_listener]` 宏生成的 adapter 构造，将
-/// `Arc<dyn EventListener<E>>` 包装为 `Arc<dyn AnyEventListener>`。
+/// 由 `#[event_listener]` 宏生成的 adapter 构造，内部持有
+/// `Arc<dyn EventListener<E>>`（组件实例的强引用），由发布器以
+/// `Box<dyn AnyEventListener>` 形式存储。
 pub struct TypedListenerAdapter<E: AppEvent> {
     pub inner: Arc<dyn EventListener<E>>,
 }
 
-#[async_trait]
 impl<E: AppEvent> AnyEventListener for TypedListenerAdapter<E> {
     fn event_type_id(&self) -> TypeId {
         TypeId::of::<E>()
     }
 
-    fn on_event_any(&self, event: Arc<dyn Any + Send + Sync>) -> BoxFuture<anyhow::Result<()>> {
-        // 先 clone inner 再 move 进异步块：BoxFuture 的 trait object 生命周期默认为
-        // 'static，async 块不能借用 &self
-        let inner = self.inner.clone();
+    fn on_event_any<'a>(
+        &'a self,
+        event: &'a (dyn Any + Sync),
+    ) -> BoxFuture<'a, anyhow::Result<()>> {
         Box::pin(async move {
-            let typed = event.downcast::<E>().map_err(|_| {
+            let typed = (event as &dyn Any).downcast_ref::<E>().ok_or_else(|| {
                 anyhow::anyhow!(
                     "Event type mismatch: expected '{}'",
                     std::any::type_name::<E>()
                 )
             })?;
-            inner.on_event(&typed).await
+            self.inner.on_event(typed).await
         })
     }
 }

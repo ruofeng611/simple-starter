@@ -5,7 +5,7 @@
 
 use simple_starter_core::toml::{Value, from_str};
 use simple_starter_core::{Application, component};
-use simple_starter_web::{WebPlugin, axum, get_mapping, rest_controller};
+use simple_starter_web::{WebPlugin, axum, get_mapping, post_mapping, rest_controller};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Mutex;
@@ -35,7 +35,7 @@ impl QualifiedController {
     }
 }
 
-// 两个类型名按原 to_snake_case 规则都会得到 `httpserver`；生成的 handler 名必须彼此隔离
+// 两个控制器使用相同的固定 handler 名，各自 const 块隔离作用域，路由互不覆盖
 #[component]
 struct Httpserver;
 
@@ -59,13 +59,38 @@ impl HTTPServer {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct EchoPayload {
+    name: String,
+    count: i64,
+}
+
+#[component]
+struct ExtractorController;
+
+#[rest_controller("/extract")]
+impl ExtractorController {
+    #[get_mapping("/tuple/{first}/{second}")]
+    pub async fn tuple(
+        &self,
+        axum::extract::Path((first, second)): axum::extract::Path<(String, String)>,
+    ) -> String {
+        format!("{first}:{second}")
+    }
+
+    #[post_mapping("/json")]
+    pub async fn json(&self, payload: axum::extract::Json<EchoPayload>) -> String {
+        format!("{}:{}", payload.name, payload.count)
+    }
+}
+
 fn free_port() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.local_addr().unwrap().port()
 }
 
 /// 连接服务（带就绪重试）并返回 (状态码, 原始响应文本)
-fn http_get(port: u16, path: &str) -> (u16, String) {
+fn http_request(port: u16, request: &str) -> (u16, String) {
     let mut stream = None;
     for _ in 0..200 {
         match TcpStream::connect(("127.0.0.1", port)) {
@@ -81,8 +106,6 @@ fn http_get(port: u16, path: &str) -> (u16, String) {
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
 
-    let request =
-        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).unwrap();
 
     let mut raw = Vec::new();
@@ -94,6 +117,20 @@ fn http_get(port: u16, path: &str) -> (u16, String) {
         .and_then(|code| code.parse().ok())
         .unwrap_or_else(|| panic!("无法解析 HTTP 状态行: {text}"));
     (status, text)
+}
+
+fn http_get(port: u16, path: &str) -> (u16, String) {
+    let request =
+        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    http_request(port, &request)
+}
+
+fn http_post_json(port: u16, path: &str, body: &str) -> (u16, String) {
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    http_request(port, &request)
 }
 
 #[test]
@@ -126,6 +163,9 @@ fn serves_collected_and_manual_routes_under_base_path() {
             let qualified = http_get(port, "/api/q/pong");
             let first_collision = http_get(port, "/api/a/ping");
             let second_collision = http_get(port, "/api/b/ping");
+            let extract_tuple = http_get(port, "/api/extract/tuple/alpha/beta");
+            let extract_json =
+                http_post_json(port, "/api/extract/json", r#"{"name":"demo","count":3}"#);
 
             let mut responses = RESPONSES.lock().unwrap();
             responses.push(("collected".to_string(), collected.0, collected.1));
@@ -142,6 +182,12 @@ fn serves_collected_and_manual_routes_under_base_path() {
                 second_collision.0,
                 second_collision.1,
             ));
+            responses.push((
+                "extract_tuple".to_string(),
+                extract_tuple.0,
+                extract_tuple.1,
+            ));
+            responses.push(("extract_json".to_string(), extract_json.0, extract_json.1));
             drop(responses);
 
             drop(app);
@@ -201,5 +247,25 @@ fn serves_collected_and_manual_routes_under_base_path() {
     assert!(
         second_body.contains("b-pong"),
         "第二个 controller 响应错误: {second_body}"
+    );
+
+    let (_, extract_tuple_status, extract_tuple_body) = find("extract_tuple");
+    assert_eq!(
+        *extract_tuple_status, 200,
+        "嵌套解构提取器路由应可访问: {extract_tuple_body}"
+    );
+    assert!(
+        extract_tuple_body.contains("alpha:beta"),
+        "嵌套解构参数重写与 handler 调用应一致: {extract_tuple_body}"
+    );
+
+    let (_, extract_json_status, extract_json_body) = find("extract_json");
+    assert_eq!(
+        *extract_json_status, 200,
+        "标识符形式 Json 提取器路由应可访问: {extract_json_body}"
+    );
+    assert!(
+        extract_json_body.contains("demo:3"),
+        "Json 提取器参数应作为内部值传给原方法: {extract_json_body}"
     );
 }

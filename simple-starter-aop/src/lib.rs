@@ -12,11 +12,11 @@
 //!     .run();
 //! ```
 //!
-//! Module layout:
-//! - [`typed`]: strong-typed advice protocol (`Around`) with argument/result access;
-//! - [`simple`]: lightweight `SimpleAspect` (`before`/`after`) without argument/result access;
-//! - [`MethodContext`]: shared call identity;
-//! - [`ProxyProcessor`] / [`AspectRegistration`] / [`resolve_advice`]: shared proxy infrastructure.
+//! - [`AopPlugin`]: plugin registration;
+//! - [`aspect`] / [`advise`]: macros for generating proxy implementations and selecting advice;
+//! - [`Around`]: strong-typed advice protocol with argument/result access;
+//! - [`SimpleAspect`]: lightweight `before`/`after` aspects without argument/result access;
+//! - [`MethodContext`]: shared call identity.
 //!
 //! ---
 //!
@@ -33,54 +33,35 @@
 //!     .run();
 //! ```
 //!
-//! 模块划分：
-//! - [`typed`]：强类型通知协议（`Around`），可读取/修改参数与返回值；
-//! - [`simple`]：不访问参数/返回值的轻量 `SimpleAspect`（`before`/`after`）；
-//! - [`MethodContext`]：共用调用标识；
-//! - [`ProxyProcessor`] / [`AspectRegistration`] / [`resolve_advice`]：共用代理基础设施。
+//! 主要接口：
+//! - [`AopPlugin`]：插件注册；
+//! - [`aspect`] / [`advise`]：生成代理实现与选择切面的宏；
+//! - [`Around`]：可读取/修改参数与返回值的强类型通知协议；
+//! - [`SimpleAspect`]：不访问参数/返回值的轻量 `before`/`after` 切面；
+//! - [`MethodContext`]：共用调用标识。
 
 mod context;
 mod plugin;
 mod proxy;
 mod registration;
-
-/// Typed method-level advice protocol.
-///
-/// ---
-///
-/// 强类型方法级通知协议。
-pub mod typed;
-
-/// Lightweight aspects that do not need argument/result access (`SimpleAspect`).
-///
-/// ---
-///
-/// 不需要参数/返回值访问的轻量切面（`SimpleAspect`）。
-pub mod simple;
+mod simple;
+mod typed;
 
 pub use context::MethodContext;
 pub use plugin::AopPlugin;
-pub use proxy::ProxyProcessor;
-pub use registration::{AspectRegistration, AspectWrapFn, resolve_advice};
-pub use simple::{SimpleAspect, run_simple};
+pub use simple::SimpleAspect;
 pub use typed::Around;
 
-/// Wrapper around `inventory::submit!` that isolates consumers from dependency-internal
-/// `unexpected_cfgs` diagnostics in the macro expansion.
+pub use simple_starter_macro::{advise, aspect};
+
+/// Macro-generated proxy plumbing. Not part of the user-facing API.
 ///
 /// ---
 ///
-/// 对 `inventory::submit!` 的包装，隔离依赖宏展开中与使用方无关的 `unexpected_cfgs` 诊断。
-#[macro_export]
-macro_rules! submit {
-    ($($value:tt)*) => {
-        #[allow(unexpected_cfgs)]
-        const _: () = {
-            $crate::__inventory_submit! { $($value)* }
-        };
-    };
-}
-
+/// 宏生成的代理基础设施，不属于面向用户的公开 API。
 #[doc(hidden)]
-pub use inventory::submit as __inventory_submit;
-pub use simple_starter_macro::{advise, aspect};
+pub mod __private {
+    pub use crate::proxy::ProxyProcessor;
+    pub use crate::registration::{AspectRegistration, AspectWrapFn, resolve_advice};
+    pub use crate::simple::run_simple;
+}

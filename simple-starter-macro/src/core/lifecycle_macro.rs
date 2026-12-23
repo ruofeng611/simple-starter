@@ -58,7 +58,7 @@ pub(crate) fn lifecycle_on_impl(
     // accessor 使用非捕获闭包（自动 coerce 为 fn 指针），无需单独命名函数
     let registration = quote! {
         ::simple_starter_core::submit! {
-            ::simple_starter_core::LifecycleRegistration {
+            ::simple_starter_core::__private::LifecycleRegistration {
                 impl_type_id: ::std::any::TypeId::of::<#impl_type>(),
                 accessor: |arc_any: ::std::sync::Arc<dyn ::std::any::Any + Send + Sync>|
                     -> ::std::sync::Arc<dyn ::simple_starter_core::ComponentLifecycle>

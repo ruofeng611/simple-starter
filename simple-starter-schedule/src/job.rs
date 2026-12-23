@@ -14,15 +14,15 @@ use std::sync::Arc;
 
 /// The job body for a single invocation.
 ///
-/// Captured once the target instance has been resolved during assembly; the container is no longer queried when the
-/// job fires.
+/// Captured once the target instance has been resolved during assembly; the container is not
+/// queried when the job fires.
 ///
 /// ---
 ///
 /// 单次触发的任务体
 ///
-/// 构建期解析目标实例后捕获，触发期不再查询容器。
-pub type CronRunner = Box<dyn Fn() -> BoxFuture<()> + Send + Sync>;
+/// 构建期解析目标实例后捕获，触发期不查询容器。
+pub type CronRunner = Box<dyn Fn() -> BoxFuture<'static, ()> + Send>;
 
 /// Job body factory.
 ///

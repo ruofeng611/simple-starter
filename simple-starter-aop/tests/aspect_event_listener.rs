@@ -75,7 +75,7 @@ fn proxied_component_still_receives_published_events() {
                 caller.worker.work().await?;
                 caller
                     .publisher
-                    .publish_event(PingEvent { payload: "ok" })
+                    .publish_event(&PingEvent { payload: "ok" })
                     .await?;
                 Ok(())
             }

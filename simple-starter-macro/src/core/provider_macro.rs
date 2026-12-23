@@ -144,9 +144,9 @@ pub(crate) fn provider_macro(args: TokenStream, input: TokenStream) -> TokenStre
         provider_call
     };
 
-    // Create Fn: 包装原函数调用（接收容器与全局配置，注入参数经容器解析）
+    // Create Fn: 包装原函数调用（借用容器与全局配置，注入参数经容器解析）
     let create_fn_impl = quote! {
-        Box::new(move |container: std::sync::Arc<::simple_starter_core::ComponentContainer>, _config: std::sync::Arc<::simple_starter_core::toml::Value>| -> ::simple_starter_core::BoxFuture<::simple_starter_core::anyhow::Result<#component_type>> {
+        Box::new(move |container: &std::sync::Arc<::simple_starter_core::ComponentContainer>, _config: &std::sync::Arc<::simple_starter_core::toml::Value>| {
             Box::pin(async move {
                 // 先准备所有参数
                 #(#arg_preparations)*
@@ -160,7 +160,7 @@ pub(crate) fn provider_macro(args: TokenStream, input: TokenStream) -> TokenStre
     // Destroy Fn: 处理销毁逻辑
     let destroy_fn_impl = if let Some(expr) = destroy_method {
         quote! {
-            Some(Box::new(|c: #component_type| -> ::simple_starter_core::BoxFuture<::simple_starter_core::anyhow::Result<()>> {
+            Some(Box::new(|c: #component_type| -> ::simple_starter_core::BoxFuture<'static, ::simple_starter_core::anyhow::Result<()>> {
                 Box::pin(async move {
                     // 调用用户提供的销毁表达式 (可以是函数名或闭包)
                     let _ = (#expr)(c).await?;
@@ -181,7 +181,7 @@ pub(crate) fn provider_macro(args: TokenStream, input: TokenStream) -> TokenStre
     // 6. 生成 Inventory 注册代码
     let inventory_impl = quote! {
         ::simple_starter_core::submit! {
-            ::simple_starter_core::ComponentProcessorFactory {
+            ::simple_starter_core::__private::ComponentProcessorFactory {
                 type_id: ::std::any::TypeId::of::<#component_type>(),
                 dependencies: &[#(#dependencies_names),*],
                 trait_dependencies: &[#(#trait_dependency_type_ids),*],
@@ -204,7 +204,7 @@ pub(crate) fn provider_macro(args: TokenStream, input: TokenStream) -> TokenStre
     let primary_registration = if primary {
         quote! {
             ::simple_starter_core::submit! {
-                ::simple_starter_core::PrimaryRegistration {
+                ::simple_starter_core::__private::PrimaryRegistration {
                     type_id: ::std::any::TypeId::of::<#component_type>(),
                     name: #final_component_name,
                 }

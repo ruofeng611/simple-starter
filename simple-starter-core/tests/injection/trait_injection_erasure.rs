@@ -1,4 +1,4 @@
-//! trait 注入新方案（安全类型擦除）：
+//! trait 注入（安全类型擦除）：
 //! 覆盖同类型多 trait 注册、按名注入、provider 参数注入、容器查询 API、
 //! 实例身份保持（trait 查询与具体类型查询指向同一实例）以及缺失/歧义错误。
 
@@ -120,6 +120,34 @@ struct ProviderReport {
     summary: String,
 }
 
+struct SingleNamed;
+struct MultiNamed {
+    id: &'static str,
+}
+struct MissingType;
+struct SameShortNameType;
+
+#[provider(name = "single_custom")]
+fn build_single_named() -> SingleNamed {
+    SingleNamed
+}
+
+#[provider(name = "multi_one")]
+fn build_multi_one() -> MultiNamed {
+    MultiNamed { id: "one" }
+}
+
+#[provider(name = "multi_two")]
+fn build_multi_two() -> MultiNamed {
+    MultiNamed { id: "two" }
+}
+
+// 另一个类型的实例占用 MultiNamed 的短名，按类型查询时不应误判为默认名命中
+#[provider(name = "MultiNamed")]
+fn build_same_short_name_type() -> SameShortNameType {
+    SameShortNameType
+}
+
 #[provider]
 async fn build_provider_report(
     unique: Arc<dyn UniqueApi>,
@@ -169,6 +197,60 @@ fn trait_injection_safe_erasure_queries_and_identity() {
                 record("query.tag_alpha", tag_alpha.tag());
 
                 let concrete_alpha = container.get_component::<Alpha>()?;
+                let alpha_list = container.get_component_by_type::<Alpha>()?;
+                record(
+                    "query.alpha_by_type",
+                    format!(
+                        "{}:{}",
+                        alpha_list.len(),
+                        alpha_list.first().is_some_and(|alpha| {
+                            std::ptr::addr_eq(Arc::as_ptr(alpha), Arc::as_ptr(&concrete_alpha))
+                        })
+                    ),
+                );
+
+                let single_named = container.get_component::<SingleNamed>()?;
+                let single_list = container.get_component_by_type::<SingleNamed>()?;
+                record(
+                    "query.single_named",
+                    format!(
+                        "{}:{}",
+                        std::ptr::addr_eq(Arc::as_ptr(&single_named), Arc::as_ptr(&single_list[0])),
+                        single_list.len()
+                    ),
+                );
+
+                let multi_list = container.get_component_by_type::<MultiNamed>()?;
+                let mut multi_ids: Vec<&str> = multi_list.iter().map(|item| item.id).collect();
+                multi_ids.sort_unstable();
+                record(
+                    "query.multi_by_type",
+                    format!("{}:{}", multi_list.len(), multi_ids.join(",")),
+                );
+                record(
+                    "error.ambiguous_concrete",
+                    matches!(
+                        container.get_component::<MultiNamed>(),
+                        Err(ComponentError::AmbiguousComponent { .. })
+                    )
+                    .to_string(),
+                );
+                record(
+                    "error.not_found_concrete",
+                    matches!(
+                        container.get_component::<MissingType>(),
+                        Err(ComponentError::NotFound { .. })
+                    )
+                    .to_string(),
+                );
+                record(
+                    "query.missing_by_type",
+                    container
+                        .get_component_by_type::<MissingType>()?
+                        .is_empty()
+                        .to_string(),
+                );
+
                 let same_instance =
                     std::ptr::addr_eq(Arc::as_ptr(&unique), Arc::as_ptr(&concrete_alpha))
                         && std::ptr::addr_eq(
@@ -215,6 +297,12 @@ fn trait_injection_safe_erasure_queries_and_identity() {
     assert_eq!(get("query.all_named"), "alpha,beta");
     assert_eq!(get("query.tag_alpha"), "tag-alpha");
     assert_eq!(get("query.identity"), "true");
+    assert_eq!(get("query.alpha_by_type"), "1:true");
+    assert_eq!(get("query.single_named"), "true:1");
+    assert_eq!(get("query.multi_by_type"), "2:one,two");
+    assert_eq!(get("error.ambiguous_concrete"), "true");
+    assert_eq!(get("error.not_found_concrete"), "true");
+    assert_eq!(get("query.missing_by_type"), "true");
     assert_eq!(get("error.missing"), "true");
     assert_eq!(get("error.ambiguous"), "true");
     assert_eq!(get("destroy.consumer"), "ok");

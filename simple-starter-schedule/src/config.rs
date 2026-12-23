@@ -16,13 +16,6 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::time::Duration;
 
-/// Default shutdown grace period in milliseconds.
-///
-/// ---
-///
-/// 关闭宽限期默认值（毫秒）
-const DEFAULT_SHUTDOWN_GRACE_MS: u64 = 5_000;
-
 /// Scheduled job configuration.
 ///
 /// ---
@@ -31,11 +24,12 @@ const DEFAULT_SHUTDOWN_GRACE_MS: u64 = 5_000;
 #[derive(Deserialize, Debug)]
 pub(crate) struct CronConfig {
     /// Grace period in milliseconds to wait for in-flight jobs on shutdown; they are aborted once it elapses.
+    /// Defaults to `5000` in the plugin default configuration.
     ///
     /// ---
     ///
-    /// 关闭时等待在飞任务结束的宽限期（毫秒），超时后强制中止
-    pub(crate) shutdown_grace_ms: Option<u64>,
+    /// 关闭时等待在飞任务结束的宽限期（毫秒），超时后强制中止；插件默认配置中缺省为 `5000`
+    pub(crate) shutdown_grace_ms: u64,
     /// Trigger rule overrides keyed by job name.
     ///
     /// ---
@@ -78,7 +72,7 @@ impl CronConfig {
     ///
     /// 关闭宽限期
     pub(crate) fn shutdown_grace(&self) -> Duration {
-        Duration::from_millis(self.shutdown_grace_ms.unwrap_or(DEFAULT_SHUTDOWN_GRACE_MS))
+        Duration::from_millis(self.shutdown_grace_ms)
     }
 
     /// Looks up the configuration overrides for a job.

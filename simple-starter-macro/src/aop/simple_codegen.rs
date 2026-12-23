@@ -1,4 +1,4 @@
-use crate::aop::common::{ProxyMethod, advice_clone_statements, resolve_advice_bindings};
+use crate::aop::common::{ProxyMethod, advice_borrow_statements, resolve_advice_bindings};
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
 use syn::{ImplItemFn, LitInt, Type};
@@ -25,10 +25,10 @@ pub(crate) fn build_proxy_method(
         .iter()
         .map(|binding| binding.local.clone())
         .collect();
-    let advice_clones = advice_clone_statements(&bindings);
+    let advice_borrows = advice_borrow_statements(&bindings);
     let aspect_refs = advice_locals.iter().map(|local| {
         quote! {
-            &*#local as &dyn ::simple_starter_aop::simple::SimpleAspect
+            &*#local as &dyn ::simple_starter_aop::SimpleAspect
         }
     });
     let count = LitInt::new(&advice_locals.len().to_string(), Span::call_site());
@@ -44,10 +44,10 @@ pub(crate) fn build_proxy_method(
         #(#attrs)*
         #vis async fn #method_ident(#inputs) #output {
             let __ctx = ::simple_starter_aop::MethodContext::new(&self.component, #method_name);
-            let __inner = ::std::sync::Arc::clone(&self.inner);
-            #(#advice_clones)*
-            let __aspects: [&dyn ::simple_starter_aop::simple::SimpleAspect; #count] = [#(#aspect_refs),*];
-            ::simple_starter_aop::simple::run_simple(
+            let __inner = &self.inner;
+            #(#advice_borrows)*
+            let __aspects: [&dyn ::simple_starter_aop::SimpleAspect; #count] = [#(#aspect_refs),*];
+            ::simple_starter_aop::__private::run_simple(
                 &__aspects,
                 &__ctx,
                 move || async move { __inner.#method_ident(#(#argument_idents),*).await },

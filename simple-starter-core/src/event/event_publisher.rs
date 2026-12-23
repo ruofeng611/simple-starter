@@ -40,17 +40,19 @@ use std::sync::Arc;
 pub trait EventPublisher: Injectable {
     /// Publishes an event: synchronously broadcasts it to every listener of that event type.
     ///
-    /// Receives the type-erased `Arc<dyn AppEvent>` and dispatches it by the
-    /// `type_id` of the concrete event type. A failure in a single listener is
-    /// only logged and does not interrupt the broadcast.
+    /// Receives a borrowed type-erased `&dyn AppEvent` and dispatches it by the
+    /// `type_id` of the concrete event type. Listeners receive a reference for the
+    /// duration of the call, so the publisher does not need an owned `Arc`. A failure
+    /// in a single listener is only logged and does not interrupt the broadcast.
     ///
     /// ---
     ///
     /// 发布事件：同步广播给该事件类型的所有监听器。
     ///
-    /// 接收类型擦除后的 `Arc<dyn AppEvent>`，按具体事件类型的 `type_id`
-    /// 分桶分派。单个监听器失败仅记录日志，不中断广播。
-    async fn publish(&self, event: Arc<dyn AppEvent>) -> anyhow::Result<()>;
+    /// 接收类型擦除后的借用 `&dyn AppEvent`，按具体事件类型的 `type_id`
+    /// 分桶分派。监听器只在调用期间借用事件，因此发布器不需要持有 `Arc`。
+    /// 单个监听器失败仅记录日志，不中断广播。
+    async fn publish(&self, event: &dyn AppEvent) -> anyhow::Result<()>;
 }
 
 /// Typed convenience extension of [`EventPublisher`].
@@ -69,13 +71,13 @@ pub trait EventPublisher: Injectable {
 /// blanket impl 对所有实现者生效。
 #[async_trait]
 pub trait EventPublisherExt: EventPublisher {
-    /// Publishes the concrete event `E` (erased automatically to `Arc<dyn AppEvent>` for dispatch).
+    /// Publishes the concrete event `E` (borrowed as `&dyn AppEvent` for dispatch).
     ///
     /// ---
     ///
-    /// 发布具体事件 `E`（自动擦除为 `Arc<dyn AppEvent>` 分派）。
-    async fn publish_event<E: AppEvent>(&self, event: E) -> anyhow::Result<()> {
-        self.publish(Arc::new(event)).await
+    /// 发布具体事件 `E`（以 `&dyn AppEvent` 借用分派）。
+    async fn publish_event<E: AppEvent>(&self, event: &E) -> anyhow::Result<()> {
+        self.publish(event).await
     }
 }
 
@@ -121,10 +123,10 @@ pub(crate) struct DefaultEventPublisher {
     /// `before_destroy` batch (releases all strong references to listeners and breaks
     /// the "listener ↔ publisher" reference cycle).
     /// The list is carried as `Arc<Vec<_>>`: `publish` clones the outer Arc (a single
-    /// refcount bump, zero heap allocation) and then dispatches across await points —
-    /// during dispatch the data is kept alive by the Arc count, no borrow crosses an
-    /// await, and the concurrency window between clearing at destruction time and a
-    /// new read only exists for an instant inside `get`.
+    /// refcount bump, zero heap allocation) to obtain an owned snapshot, then dispatches across
+    /// await points — the snapshot stays alive independently of `FreezeCell`, so no borrow into
+    /// the cell crosses an await, and the concurrency window between clearing at destruction time
+    /// and a new read only exists for an instant inside `get`.
     ///
     /// ---
     ///
@@ -134,8 +136,9 @@ pub(crate) struct DefaultEventPublisher {
     /// （运行期分派零锁读）→ `before_destroy` 批次清空一次（释放全部
     /// 监听器强引用，断开“监听器 ↔ 发布器”引用环）。
     /// 列表以 `Arc<Vec<_>>` 承载：`publish` 克隆外层 Arc（单次计数、零堆
-    /// 分配）后跨 await 分派——分派期间数据由 Arc 计数保活，借用不跨
-    /// await，销毁期清空与新读的并发窗口仅存在于 get 内部瞬间。
+    /// 分配）取得独立快照后跨 await 分派——快照由本地 Arc 保活，不会让指向
+    /// `FreezeCell` 内部的借用跨 await，销毁期清空与新读的并发窗口仅存在于
+    /// get 内部瞬间。
     listeners: FreezeCell<ListenerIndex>,
 }
 
@@ -145,7 +148,7 @@ pub(crate) struct DefaultEventPublisher {
 /// ---
 ///
 /// 监听器索引：事件类型 → 监听器列表（`Arc<Vec<_>>` 供分派期零分配克隆）
-type ListenerIndex = HashMap<TypeId, Arc<Vec<Arc<dyn AnyEventListener>>>>;
+type ListenerIndex = HashMap<TypeId, Arc<Vec<Box<dyn AnyEventListener>>>>;
 
 impl DefaultEventPublisher {
     /// Collects every listener registered by `#[event_listener]` and builds the event type index.
@@ -193,7 +196,7 @@ impl DefaultEventPublisher {
                 continue;
             };
             for (name, arc_any) in instances {
-                // adapter 还原出 `Arc<dyn AnyEventListener>`，其内部即组件实例的
+                // adapter 还原出 `Box<dyn AnyEventListener>`，其内部持有组件实例的
                 // 强引用：索引直接持有，分派免 upgrade；销毁前由 before_destroy
                 // 清空断环
                 let listener = (reg.adapter)(arc_any.clone());
@@ -203,7 +206,10 @@ impl DefaultEventPublisher {
                     name,
                     listener.event_type_id()
                 );
-                Arc::make_mut(map.entry(reg.event_type_id).or_default()).push(listener);
+                let bucket = map.entry(reg.event_type_id).or_default();
+                Arc::get_mut(bucket)
+                    .expect("listener bucket must be uniquely owned during collection")
+                    .push(listener);
             }
         }
         Ok(())
@@ -248,13 +254,13 @@ impl ComponentLifecycle for DefaultEventPublisher {
 #[injectable]
 #[async_trait]
 impl EventPublisher for DefaultEventPublisher {
-    async fn publish(&self, event: Arc<dyn AppEvent>) -> anyhow::Result<()> {
+    async fn publish(&self, event: &dyn AppEvent) -> anyhow::Result<()> {
         // 完全限定语法取分桶键（AppEvent 内嵌 Any 槽位）
-        let event_type_id = Any::type_id(&*event);
+        let event_type_id = Any::type_id(event);
 
         // 收集阶段已写入（after_all_ready 批次）；未收集时按无监听器处理。
-        // 克隆外层 Arc（单次计数、零堆分配）后跨 await 分派：分派期间
-        // 数据由 Arc 计数保活，借用不跨 await
+        // 克隆外层 Arc（单次计数、零堆分配）取得独立快照后跨 await 分派：
+        // 快照由本地 Arc 保活，不借用 FreezeCell 内部存储
         if let Some(listeners) = self
             .listeners
             .get()
@@ -263,10 +269,10 @@ impl EventPublisher for DefaultEventPublisher {
         {
             for listener in listeners.iter() {
                 // 强引用监听器：before_destroy 清空前始终存活，直接分派
-                if let Err(e) = listener.on_event_any(event.clone()).await {
+                if let Err(e) = listener.on_event_any(event).await {
                     tracing::error!(
                         "Event listener failed for '{}': {:#}",
-                        std::any::type_name_of_val(event.as_ref()),
+                        std::any::type_name_of_val(event),
                         e
                     );
                 }

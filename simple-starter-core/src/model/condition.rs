@@ -46,13 +46,13 @@ pub enum ComponentCondition {
     /// ---
     ///
     /// 无其他已注册组件是此具体类型（"默认实现 + 用户覆盖"场景）
-    OnMissingType(fn() -> TypeId),
+    OnMissingType(TypeId),
     /// No other registered component implements this trait (the trait-replaces-default scenario)
     ///
     /// ---
     ///
     /// 无其他已注册组件实现此 trait（trait 替换默认实现场景）
-    OnMissingTrait(fn() -> TypeId),
+    OnMissingTrait(TypeId),
     /// The global configuration contains the given dot-separated path (optionally with an expected
     /// value)
     ///
@@ -78,7 +78,7 @@ impl ComponentCondition {
     ///
     /// 条件：无其他已注册组件是类型 `T`
     pub fn on_missing_type<T: 'static>() -> Self {
-        Self::OnMissingType(TypeId::of::<T>)
+        Self::OnMissingType(TypeId::of::<T>())
     }
 
     /// Condition: no other registered component implements trait `T` (pass the `dyn Trait`)
@@ -87,7 +87,7 @@ impl ComponentCondition {
     ///
     /// 条件：无其他已注册组件实现 trait `T`（传入 `dyn Trait`）
     pub fn on_missing_trait<T: ?Sized + 'static>() -> Self {
-        Self::OnMissingTrait(TypeId::of::<T>)
+        Self::OnMissingTrait(TypeId::of::<T>())
     }
 
     /// Condition: the given dot-separated path exists in the global configuration
@@ -131,18 +131,14 @@ impl ComponentCondition {
     /// `config` 为合并后的全局配置（注册期条件评估时已写入容器）。
     pub(crate) fn evaluate(&self, ctx: &ConditionContext, candidate: &str, config: &Value) -> bool {
         match self {
-            Self::OnMissingType(get_type_id) => {
-                let target = get_type_id();
-                !ctx.has_other_instance_of_type(&target, candidate)
-            }
-            Self::OnMissingTrait(get_trait_id) => {
-                let target = get_trait_id();
-                let Some(impl_types) = ctx.registered_trait_impls.get(&target) else {
+            Self::OnMissingType(target) => !ctx.has_other_instance_of_type(*target, candidate),
+            Self::OnMissingTrait(target) => {
+                let Some(impl_types) = ctx.registered_trait_impls.get(target) else {
                     return true;
                 };
                 !impl_types
                     .iter()
-                    .any(|impl_type| ctx.has_other_instance_of_type(impl_type, candidate))
+                    .any(|impl_type| ctx.has_other_instance_of_type(*impl_type, candidate))
             }
             Self::OnProperty { key, expected } => {
                 let Some(value) = get_config_value_by_path(config, key) else {
@@ -253,8 +249,8 @@ impl ConditionContext {
     /// ---
     ///
     /// 指定类型是否已注册（声明类型或运行期实例类型）
-    pub fn has_type(&self, type_id: &TypeId) -> bool {
-        self.type_instance_index.contains_key(type_id)
+    pub fn has_type(&self, type_id: TypeId) -> bool {
+        self.type_instance_index.contains_key(&type_id)
     }
 
     /// Returns whether the concrete type has any registered instance other than `candidate`
@@ -262,9 +258,9 @@ impl ConditionContext {
     /// ---
     ///
     /// 该具体类型是否存在除 `candidate` 之外的其他已注册实例
-    fn has_other_instance_of_type(&self, type_id: &TypeId, candidate: &str) -> bool {
+    fn has_other_instance_of_type(&self, type_id: TypeId, candidate: &str) -> bool {
         self.type_instance_index
-            .get(type_id)
+            .get(&type_id)
             .is_some_and(|names| names.iter().any(|n| n != candidate))
     }
 }

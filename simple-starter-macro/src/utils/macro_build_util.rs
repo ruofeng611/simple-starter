@@ -261,7 +261,7 @@ pub(crate) fn resolve_injection(
             dependency_name: Some(name.clone()),
             trait_dependency: None,
             type_dependency: None,
-            retrieval: quote! { container.get_component_by_name::<#inner_type, _>(#name)? },
+            retrieval: quote! { container.get_component_by_name::<#inner_type>(#name)? },
         })
     } else {
         Ok(ResolvedInjection {

@@ -14,7 +14,7 @@ English | [简体中文](README.zh-CN.md)
 
 Route definitions live scattered across the controllers of individual modules and are **collected and aggregated automatically** at startup, so `main` never has to mount them centrally:
 
-1. The route macros (`#[get]`, `#[rest_controller]`, etc.) wrap handlers into a `RouteFactory` (`fn(&ComponentContainer) -> Router`; building a route looks up the `State` component) at compile time and collect them statically through `inventory`.
+1. The route macros (`#[get]`, `#[rest_controller]`, etc.) wrap handlers into a `RouteFactory` (`fn(&ComponentContainer) -> Router`; building a route looks up the `State` component) at compile time and collect them statically through `inventory` (registration goes through the hidden `__private::RouteFactory`).
 2. `WebPlugin::finalize` consumes the `WebExtensionRegistry` and registers the background task that builds the routes lazily.
 3. When the server starts (`build_and_serve`), it walks every `RouteFactory` in the inventory and merges them into a complete Router with `router.merge(...)`.
 
@@ -27,8 +27,8 @@ The final Router is built in a fixed order (`build_and_serve`):
 3. Mount `base_path` (e.g. `/api`)
 4. Apply external middleware (business layer, extension point)
 5. Apply the framework's built-in `TraceLayer` (log tracing; the level is controlled by `logger.level`)
-6. Build the listener (`TcpListenerFactory`; TLS/UDS can be customized)
-7. Start `axum::serve` and listen on the `CancellationToken` for graceful shutdown
+6. Build the listener via `TcpListenerFactory` (receives the configured `binding`/`port` as-is, so custom implementations can resolve host names or use port `0`; TLS/UDS can be customized)
+7. Start `axum::serve` (the startup log reports the actual `local_addr()`) and listen on the `CancellationToken` for graceful shutdown
 
 ### 3. Plugin lifecycle
 
@@ -39,7 +39,7 @@ The final Router is built in a fixed order (`build_and_serve`):
 
 ### 4. How controller parameters are rewritten
 
-`#[rest_controller]` rewrites a method into two halves: the original method is kept (its Axum extractor parameters are rewritten to bare types, e.g. `Path(id): Path<i64>` → `id: i64`), and a separate route handler is generated (keeping the extractor parameter form) that pulls the component out of `State<Arc<Controller>>`, calls the original method, and wraps the return value in `Json<T>` automatically.
+`#[rest_controller]` rewrites each mapped method in two parts: the original method keeps its business-visible parameters with extractor wrappers removed—explicit tuple-struct destructuring such as `Path(id): Path<i64>` → `id: i64` or nested `Path((a, b)): Path<(i64, String)>` → `(a, b): (i64, String)` always unwraps to the inner pattern/type, while identifier patterns (`payload: Json<T>`) unwrap only for `Path`/`Query`/`Json`/`Form` and otherwise pass through unchanged; unsupported non-identifier patterns are a compile error. A separate route handler named `__handler` is generated inside an isolated `const` block, binds the original extractor parameters explicitly, pulls the controller from `State<Arc<Controller>>`, calls the rewritten method, and wraps the return value in `Json<T>` automatically.
 
 ## II. Exported User-Facing Components and Macros
 
@@ -151,7 +151,7 @@ SimpleAppWebError::new(400, "invalid student id")
 
 #### TcpListenerFactory (listener extension)
 
-The default implementation binds plain TCP. Implement this trait and register it as a component to override it (the default implementation is conditionally registered and steps aside as soon as a user-provided implementation exists):
+The default implementation binds plain TCP. Implement this trait and register it as a component to override it (the default implementation is conditionally registered and steps aside as soon as a user-provided implementation exists). `WebPlugin` passes the configured `web.binding` and `web.port` to `bind` as-is (no eager socket-address resolution, so host names and `port = 0` are left to the factory/OS), and logs the actual bound address from `listener.local_addr()` (falling back to `binding:port` if unavailable).
 
 ```rust
 #[simple_starter_core::component]
@@ -229,6 +229,6 @@ fn main() {
 [web]
 port = 8080                 # listen port
 binding = "0.0.0.0"         # bind address
-base_path = "/api"          # global path prefix (optional; every route is mounted beneath it)
+base_path = "/api"          # global path prefix (empty disables mounting; defaults to empty)
 log_include_headers = false # whether to record request/response headers in Trace logs
 ```

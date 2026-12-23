@@ -28,7 +28,7 @@ use std::future::Future;
 /// 实现是普通组件（`#[component]`），代理按具体类型解析。`before` 按声明顺序执行，
 /// `after` 逆序执行并接收失败错误（成功时为 `None`）。
 #[async_trait]
-pub trait SimpleAspect: Send + Sync + 'static {
+pub trait SimpleAspect: Sync {
     /// Runs before the target method
     ///
     /// ---

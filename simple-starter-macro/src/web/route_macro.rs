@@ -69,7 +69,7 @@ fn parse_route_args(args: TokenStream) -> syn::Result<(String, Option<Expr>)> {
 /// # Logic
 /// 1. Parse the arguments and determine the path and the State.
 /// 2. Select the matching axum routing function according to `method`.
-/// 3. Generate a block that contains the original handler and the `RouteFactory` registration code.
+/// 3. Generate a block that contains the original handler and the `__private::RouteFactory` registration code.
 ///
 /// ---
 ///
@@ -83,7 +83,7 @@ fn parse_route_args(args: TokenStream) -> syn::Result<(String, Option<Expr>)> {
 /// # 逻辑
 /// 1. 解析参数，确定路径和 State。
 /// 2. 根据 `method` 选择对应的 axum 路由函数。
-/// 3. 生成包含原始 handler 和 `RouteFactory` 注册代码的 Block。
+/// 3. 生成包含原始 handler 和 `__private::RouteFactory` 注册代码的 Block。
 pub(crate) fn route_macro(method: &str, args: TokenStream, input: TokenStream) -> TokenStream {
     // 1. 调用上面的解析函数
     let (path, state_expr) = match parse_route_args(args) {
@@ -136,7 +136,7 @@ pub(crate) fn route_macro(method: &str, args: TokenStream, input: TokenStream) -
     let expanded = quote! {
         #input_fn
         ::simple_starter_core::submit!(
-            ::simple_starter_web::RouteFactory {
+            ::simple_starter_web::__private::RouteFactory {
                 router: |_: &::simple_starter_core::ComponentContainer| { #router_build },
             }
         );

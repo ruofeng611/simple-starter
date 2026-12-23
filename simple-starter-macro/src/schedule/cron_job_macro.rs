@@ -176,7 +176,7 @@ pub(crate) fn cron_job_registration(
 
     quote! {
         ::simple_starter_core::submit! {
-            ::simple_starter_schedule::CronJob {
+            ::simple_starter_schedule::__private::CronJob {
                 name: #name,
                 default_expr: #expr,
                 default_every: #every,

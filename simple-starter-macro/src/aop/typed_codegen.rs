@@ -1,4 +1,4 @@
-use crate::aop::common::{ProxyMethod, advice_clone_statements, resolve_advice_bindings};
+use crate::aop::common::{ProxyMethod, advice_borrow_statements, resolve_advice_bindings};
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::{ImplItemFn, Type};
@@ -26,7 +26,7 @@ pub(crate) fn build_proxy_method(
         .iter()
         .map(|binding| binding.local.clone())
         .collect();
-    let advice_clones = advice_clone_statements(&bindings);
+    let advice_borrows = advice_borrow_statements(&bindings);
 
     let tuple_indexes: Vec<_> = (0..argument_idents.len()).map(syn::Index::from).collect();
     let args_empty = argument_idents.is_empty();
@@ -92,8 +92,8 @@ pub(crate) fn build_proxy_method(
         #vis async fn #method_ident(#inputs) #output {
             let __ctx = ::simple_starter_aop::MethodContext::new(&self.component, #method_name);
             let __args: #tuple_type = (#(#argument_idents,)*);
-            let __inner = ::std::sync::Arc::clone(&self.inner);
-            #(#advice_clones)*
+            let __inner = &self.inner;
+            #(#advice_borrows)*
             #expression
         }
     })

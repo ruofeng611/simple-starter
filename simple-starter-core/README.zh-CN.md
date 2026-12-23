@@ -14,7 +14,7 @@
 
 组件是框架管理的最小单元。每个组件经历完整的生命周期：
 
-1. **注册**：`#[component]` / `#[provider]` / `#[configuration]` 宏在编译期生成静态注册元数据（`ComponentProcessorFactory`），通过 `inventory` 自动收集（Rust 无反射，依赖编译期静态收集）。
+1. **注册**：`#[component]` / `#[provider]` / `#[configuration]` 宏在编译期生成静态注册元数据，通过 `inventory` 自动收集（Rust 无反射，依赖编译期静态收集）。
 2. **条件过滤**：注册期统一评估 `condition` 表达式，不满足者不参与装配。
 3. **依赖排序**：基于组件声明的三类依赖（名称 / trait / 类型）构建有向图，Kahn 拓扑排序得到创建顺序；存在依赖环时排序结果数小于组件总数，报错并给出环路径。
 4. **创建**：按依赖序调用构造函数，非注入字段使用 `Default::default()` 填充。
@@ -29,7 +29,7 @@
 
 | 字段/参数形态 | 注入语义 | 依赖声明 |
 |---|---|---|
-| `Arc<T>`（无名称） | 按具体类型注入（primary 优先 → 短名快速路径 → 按类型唯一实例兜底，自定义名也能命中） | 类型 TypeId |
+| `Arc<T>`（无名称） | 按具体类型注入（primary 优先 → 单实例快速路径 → 短名快速路径 → 歧义/未找到兜底，自定义名也能命中） | 类型 TypeId |
 | `Arc<T>`（有名称） | 按组件名精确注入 | 组件名 |
 | `Arc<dyn Trait>`（无名称） | 按 trait 注入唯一实现（多个实现报错） | trait TypeId |
 | `Arc<dyn Trait>`（有名称） | 按 trait + 名称注入指定实现 | 组件名 |
@@ -137,8 +137,9 @@ fn main() {
 | `get_config_to_struct::<T>(&config, "prefix")` | 按前缀反序列化配置为结构体 |
 | `insert_extension(v)` / `get_extension::<T>()` / `get_extension_mut::<T>()` / `remove_extension::<T>()` | 扩展上下文（AnyMap），插件间传递协作数据 |
 | `add_task_spawn_factory_in_context(f)` | 注册异步后台任务（接收 CancellationToken，优雅退出） |
-| `get_component::<T>()` | 按类型获取组件（primary 优先 → 短名快速路径 → 唯一实例兜底） |
-| `get_component_by_name::<T, _>("name")` | 按名称获取组件 |
+| `get_component::<T>()` | 按类型获取组件（primary 优先 → 单实例快速路径 → 短名快速路径 → 歧义/未找到兜底） |
+| `get_component_by_type::<T>()` | 按类型获取全部实例（无实例时返回空列表；走类型实例索引） |
+| `get_component_by_name::<T>("name")` | 按名称获取组件 |
 | `get_component_by_trait::<dyn Trait>()` | 按 trait 获取唯一实现 |
 | `get_component_by_trait_and_name::<dyn Trait>("name")` | 按 trait + 名称获取指定实现 |
 | `get_components_by_trait::<dyn Trait>()` | 收集 trait 全部实现 `Vec<Arc<dyn Trait>>` |
@@ -247,7 +248,7 @@ pub trait FileParser: Injectable {
 }
 ```
 
-> 仅参与注入的 trait 需要此约束。容器级周期回调（`ComponentLifecycle`）与事件监听器（`EventListener` / `AnyEventListener`）不参与 trait 注入，直接以 `Any + Send + Sync` 为 supertrait，不继承 `Injectable`。
+> 仅参与注入的 trait 需要此约束。容器级周期回调（`ComponentLifecycle`）与事件监听器（`EventListener`）不参与 trait 注入，直接以 `Any + Send + Sync` 为 supertrait，不继承 `Injectable`。
 
 ### 6. ComponentCondition（条件注册）
 
@@ -291,7 +292,7 @@ struct LoginService {
 }
 impl LoginService {
     async fn login(&self) -> anyhow::Result<()> {
-        self.publisher.publish_event(UserLoginEvent { user_id: "1".into() }).await
+        self.publisher.publish_event(&UserLoginEvent { user_id: "1".into() }).await
     }
 }
 ```

@@ -72,7 +72,7 @@ impl Around for LogAspect {
 - 方法上的 `#[advise(C, D)]` 追加方法级 advice（内层，按书写顺序）；同类型 advice 只执行一次；
 - `A` 是按声明顺序组成的参数元组；`R` 是原返回类型（`anyhow::Result<String>` 时为 `String`）；
 - advice 收到 owned `args`，可通过 `Any::downcast_mut` 观察或修改；调用一次 `next(args)` 后也可观察/修改强类型返回值；
-- advice 组件按具体类型解析（`resolve_advice`），与组件名无关；每种 advice 类型必须恰好有一个组件实例；
+- advice 组件按具体类型解析（经框架内部隐藏适配器），与组件名无关；每种 advice 类型必须恰好有一个组件实例；
 - `MethodContext` 携带组件实例名与方法名，用于日志和分支。
 
 ## 轻量切面（不访问参数/返回值）
@@ -120,13 +120,12 @@ impl Greeter for GreeterImpl {
 - 消费方按 trait 注入（`Arc<dyn Trait>`）；具体类型注入不可用；
 - 原类型内部自调用不经过代理。
 
-## 模块结构
+## 公开 API
 
-- `typed/`：可访问参数/返回值的 `Around` 协议；
-- `simple/`：不访问参数/返回值的轻量 `SimpleAspect`（`before` / `after(ctx, Option<&anyhow::Error>)`）与 `run_simple` 执行器；
-- `context`：所有切面共用的 `MethodContext`；
-- `proxy`：所有切面共用的 `ProxyProcessor`；
-- `registration`：`AspectRegistration`、`AspectTransformer`、`resolve_advice`；
-- `plugin`：`AopPlugin`。
+- `Around`：可访问参数/返回值的强类型通知协议；
+- `SimpleAspect`：不访问参数/返回值的轻量 `before` / `after(ctx, Option<&anyhow::Error>)` 协议；
+- `MethodContext`：所有切面共用的调用标识；
+- `AopPlugin`：插件注册；
+- `aspect` / `advise`：生成代理与选择切面的过程宏。
 
-切面转换器是 `order = i32::MAX` 的 `DefinitionTransformer`，在其他转换器之后执行，因此动态生成的同类型定义也会被代理。`init` / `destroy` 转发给原处理器；按声明类型登记的生命周期回调仍会执行；条件快照同时登记声明类型与运行期实例类型（这两项为 core 侧通用能力）。
+代理构建与注册等基础设施由宏通过隐藏的 `__private` 模块生成，不属于面向用户的公开 API。切面转换器是 `order = i32::MAX` 的 `DefinitionTransformer`，在其他转换器之后执行，因此动态生成的同类型定义也会被代理。`init` / `destroy` 转发给原处理器；按声明类型登记的生命周期回调仍会执行；条件快照同时登记声明类型与运行期实例类型（这两项为 core 侧通用能力）。
