@@ -10,7 +10,7 @@
 
 ## 主要特性
 
-- **自动依赖注入**：`#[component]`、`#[provider]`、`#[configuration]` 三种组件注册方式，支持按类型、按名称注入
+- **自动依赖注入**：`#[component]`、`#[provider]`、`#[configuration]` 三种组件注册方式，支持按类型、按名称注入；`#[value("config.path")]` 可将配置值直接绑定到组件字段或 provider 参数
 - **Trait Object 注入**：`#[injectable]` + `#[inject]` 支持 `Arc<dyn Trait>`（唯一实现）、按名称指定实现、`Vec<Arc<dyn Trait>>`（收集全部实现）
 - **智能生命周期管理**：自动计算组件依赖拓扑，按序 create → init，退出时逆序 destroy
 - **条件注册**：`condition = ComponentCondition::on_missing_trait::<dyn T>()` 实现"默认实现 + 用户覆盖"
@@ -18,7 +18,7 @@
 - **方法级 AOP**：`#[aspect]` + `#[advise]` 生成代理，支持强类型切面（`Around` 可读写原参数元组与强类型返回值）与轻量切面（`mode = "simple"` / `SimpleAspect`，`before` / `after` 可获取失败错误，无额外类型约束）；消费方仍按 `Arc<dyn Trait>` 注入（由 `simple-starter-aop` 插件提供）
 - **分布式路由**：Web 路由分散定义，启动时自动收集聚合，无需集中挂载
 - **声明式定时任务**：`#[cron_job]` / `#[scheduled]` 声明函数或组件方法为定时任务，触发规则可由配置覆盖（由 `simple-starter-schedule` 插件提供）
-- **分层配置系统**：`application.toml` 与多环境 Profile 自动合并
+- **分层配置系统**：`application.toml` 与多环境 Profile 自动合并，合并后的字符串值支持环境变量占位符（`${VAR}` / `${VAR:default}`）
 - **插件系统**：`assemble` / `components_ready` / `finalize` 三阶段生命周期，装配期经扩展存储解耦协作
 - **事件系统**：Spring 风格事件发布/监听，监听器自动收集、按事件类型分桶分派
 - **安全能力**：编译期资源收集、运行时白名单、用户认证与权限校验

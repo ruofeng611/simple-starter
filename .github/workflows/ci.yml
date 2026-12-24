@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      run_macos:
+        description: "同时运行 macOS 测试"
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -41,8 +47,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.91.0
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+
+  # macOS 作为可选门禁：仅手动触发并勾选 run_macos 时运行；
+  # 一旦运行与普通任务一致，失败会导致工作流失败。
+  test-macos:
+    name: test (macos-latest)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_macos
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.91.0

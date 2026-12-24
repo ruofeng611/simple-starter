@@ -10,7 +10,7 @@ English | [简体中文](README.zh-CN.md)
 
 ## Key features
 
-- **Automatic dependency injection**: three ways to register a component — `#[component]`, `#[provider]` and `#[configuration]` — with injection by type or by name
+- **Automatic dependency injection**: three ways to register a component — `#[component]`, `#[provider]` and `#[configuration]` — with injection by type or by name, plus `#[value("config.path")]` for binding configuration values directly to component fields or provider parameters
 - **Trait object injection**: `#[injectable]` + `#[inject]` support `Arc<dyn Trait>` (the unique implementation), a name-selected implementation, and `Vec<Arc<dyn Trait>>` (collect every implementation)
 - **Smart lifecycle management**: computes the component dependency topology automatically, runs create → init in order, and destroys in reverse order on exit
 - **Conditional registration**: `condition = ComponentCondition::on_missing_trait::<dyn T>()` enables the "default implementation + user override" pattern
@@ -18,7 +18,7 @@ English | [简体中文](README.zh-CN.md)
 - **Method-level AOP**: `#[aspect]` + `#[advise]` generate a proxy with both typed aspects (`Around`: access to the original argument tuple and typed result) and lightweight aspects (`mode = "simple"` / `SimpleAspect`: `before` / `after`, failure error available, no extra bounds); consumers keep injecting `Arc<dyn Trait>` (provided by the `simple-starter-aop` plugin)
 - **Distributed routing**: Web routes are defined where they belong and collected automatically at startup — no central mounting required
 - **Declarative scheduled jobs**: `#[cron_job]` / `#[scheduled]` turn free functions or component methods into scheduled jobs whose triggers can be overridden by configuration (provided by the `simple-starter-schedule` plugin)
-- **Layered configuration system**: `application.toml` merged automatically with multi-environment profiles
+- **Layered configuration system**: `application.toml` merged automatically with multi-environment profiles, with environment-variable placeholder expansion (`${VAR}` / `${VAR:default}`) in merged string values
 - **Plugin system**: a three-phase `assemble` / `components_ready` / `finalize` lifecycle, with collaboration decoupled through extension storage during assembly
 - **Event system**: Spring-style event publishing and listening; listeners are collected automatically and dispatched in buckets by event type
 - **Security capabilities**: compile-time resource collection, runtime whitelist, user authentication and permission checks

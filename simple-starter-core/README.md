@@ -17,7 +17,7 @@ A component is the smallest unit the framework manages. Every component goes thr
 1. **Registration**: the `#[component]` / `#[provider]` / `#[configuration]` macros emit static registration metadata at compile time, which `inventory` collects automatically (Rust has no reflection, so collection happens statically at compile time).
 2. **Conditional filtering**: every `condition` expression is evaluated during registration; anything that does not match takes no part in assembly.
 3. **Dependency ordering**: a directed graph is built from the three kinds of dependency a component can declare (name / trait / type), and Kahn's topological sort yields the creation order; if a dependency cycle exists the sorted result is shorter than the component count, so the framework reports an error together with the cycle path.
-4. **Creation**: constructors are invoked in dependency order, and fields that are not injected are filled with `Default::default()`.
+4. **Creation**: constructors are invoked in dependency order; fields without an explicit `#[inject]` / `#[value]` binding are filled with `Default::default()`.
 5. **Initialization**: `init_method` runs **immediately** after each component has been created (it runs as soon as injection is complete, the counterpart of Spring's `@PostConstruct`; topological order guarantees that dependency components have already finished create + init, so `init` can safely access all of them). Method signature `async fn init(&self)`: it is called through a shared `Arc<T>` reference, ownership of the instance still lives in the container, and the method can only read/borrow itself.
 6. **Container-ready batch (optional)**: once all components have been created + initialized, `ComponentLifecycle::after_all_ready` runs as a batch in creation order (the counterpart of Spring's `SmartInitializingSingleton`).
 7. **Pre-destruction batch (optional)**: on exit, `ComponentLifecycle::before_destroy` runs first as a batch in reverse creation order (at this point the global caches are not cleared yet and every component is alive, so they can still resolve each other), and only then does per-component destruction begin.
@@ -25,7 +25,7 @@ A component is the smallest unit the framework manages. Every component goes thr
 
 ### 2. Dependency injection
 
-Injection targets come in three shapes, and the way a dependency is declared determines the injection strategy:
+Injection targets come in three shapes for container injection, and the way a dependency is declared determines the injection strategy; `#[value]` bypasses the container and reads a configuration path directly:
 
 | Field/parameter shape | Injection semantics | Dependency declaration |
 |---|---|---|
@@ -34,6 +34,7 @@ Injection targets come in three shapes, and the way a dependency is declared det
 | `Arc<dyn Trait>` (no name) | Injected as the unique implementation of the trait (multiple implementations are an error) | TypeId of the trait |
 | `Arc<dyn Trait>` (named) | Injected as the given implementation via trait + name | Component name |
 | `Vec<Arc<dyn Trait>>` | Collects every implementation of the trait (cannot be by name) | TypeId of the trait |
+| `T` + `#[value("config.path")]` | Binds the merged configuration value directly (not container injection; `T: serde::de::DeserializeOwned`) | None |
 
 ### 3. Trait object injection and safe type erasure
 
@@ -62,7 +63,25 @@ plugin sorting → assemble (assembly phase) → component loading → component
 
 ### 5. Configuration layering
 
-Configuration is merged from lowest to highest priority: **hard-coded defaults → plugin default configuration → user-code default configuration → application.toml → application-{profile}.toml**. The merged global configuration is held by `AppContext` (`AppContext::config()`) and distributed through plugin components_ready / finalize, the startup/shutdown hooks and the create callbacks (configuration components); read a value by dot-separated path with `get_config_value_by_path(&config, "a.b.c")`, or deserialize a section into a struct with `get_config_to_struct::<T>(&config, "prefix")`.
+Configuration is merged from lowest to highest priority: **hard-coded defaults → plugin default configuration → user-code default configuration → application.toml → application-{profile}.toml**. The merged global configuration is held by `AppContext` (`AppContext::config()`) and distributed through plugin components_ready / finalize, the startup/shutdown hooks and the create callbacks (configuration components and `#[value]` bindings); read a value by dot-separated path with `get_config_value_by_path(&config, "a.b.c")`, or deserialize a section into a struct with `get_config_to_struct::<T>(&config, "prefix")`.
+
+Three framework-level environment variables customize startup: `SIMPLE_STARTER_PROFILE` selects the active profile (taking precedence over `[app].profile`); `SIMPLE_STARTER_CONFIG_DIR` adds the highest-priority directory searched for `application.toml` and profile files; `SIMPLE_STARTER_LOG_FILTER` overrides the tracing filter directives (invalid directives are ignored; when unset, empty or yielding no valid directive it falls back to `[logger].level`).
+
+String values in the merged configuration may reference environment variables through placeholders, which is intended mainly for secrets that should not be committed to TOML files:
+
+```toml
+[database]
+password = "${DB_PASSWORD}"
+dsn = "${DATABASE_DSN:sqlite:///tmp/default.db}"
+literal = "$${NOT_A_PLACEHOLDER}"
+```
+
+- `${VAR}` is required: startup fails when `VAR` is unset or not valid Unicode.
+- `${VAR:default}` uses `default` when `VAR` is unset; a variable explicitly set to an empty string is kept as empty. The default value starts after the first `:`.
+- `$${` escapes a literal `${`; any other `$` is left untouched.
+- Placeholders are expanded once on the final merged tree, after defaults, `application.toml` and the profile file have been merged. A placeholder in a lower layer that is overridden by a higher layer is never resolved and cannot fail startup.
+- Only TOML string values (including strings inside arrays) are expanded, and substituted values are not re-scanned. No type coercion is performed; keep numeric or boolean settings as plain TOML values.
+- Resolution receipts are logged after tracing is initialized with the configuration path and variable name only, never the resolved value.
 
 ### 6. Conditional registration
 
@@ -176,12 +195,13 @@ Component lookup and configuration reads all go through `AppContext` (`Applicati
 | `#[provider]` | Marks a function as a component factory: `name` / `destroy_method` / `condition` / `primary` |
 | `#[configuration]` | Marks a struct as a configuration component, deserialized from the global configuration |
 | `#[inject]` | Marks a field/parameter as an injected dependency |
+| `#[value]` | Binds a field/parameter directly to a dot-separated configuration path (`#[value("config.path")]`) |
 | `#[injectable]` | Marks a trait implementation, registering the trait → implementation mapping |
 | `#[lifecycle]` | Marks a `ComponentLifecycle` implementation, registering container-level periodic callbacks (`after_all_ready` / `before_destroy`) |
 | `#[event_listener]` | Declarative event listener |
 
 ```rust
-use simple_starter_core::{component, configuration, inject, injectable, provider};
+use simple_starter_core::{component, configuration, injectable, provider};
 
 // configuration component: deserialized from the [database] section of the TOML
 #[derive(serde::Deserialize)]
@@ -203,6 +223,8 @@ async fn main_db() -> anyhow::Result<DatabaseConnection> { /* ... */ }
 struct UserService {
     #[inject]
     db: std::sync::Arc<DatabaseConnection>,
+    #[value("database.pool_size")]
+    pool_size: u32,
 }
 impl UserService {
     async fn init(&self) -> anyhow::Result<()> { Ok(()) }
@@ -437,7 +459,8 @@ graph TD
         CheckProfile -- Yes --> LoadProfile["load application-{profile}.toml"]
         LoadProfile --> MergeConfig["merge configuration: defaults + base + profile"]
         CheckProfile -- No --> MergeConfig
-        MergeConfig --> InstallConfigSnapshot["install configuration snapshot app_config"]
+        MergeConfig --> ExpandPlaceholders["expand environment placeholders in string values"]
+        ExpandPlaceholders --> InstallConfigSnapshot["install configuration snapshot app_config"]
         InstallConfigSnapshot --> InitTracing[Initialize the Tracing logging system]
         InitTracing --> SetupLayers[Set log layers & file guards]
     end

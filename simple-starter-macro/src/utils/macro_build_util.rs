@@ -74,122 +74,220 @@ pub(crate) fn get_arc_inner_type(ty: &Type) -> Option<&Type> {
     None
 }
 
-/// Parses and removes the `#[inject]` attribute on a field or parameter.
-///
-/// # Supported forms
-/// - `#[inject]`: inject by type
-/// - `#[inject("name")]`: inject by name (shorthand)
-/// - `#[inject(name = "name")]`: inject by name (key-value pair)
-///
-/// # Returns
-/// - `Ok((bool, Option<String>))`: whether the `#[inject]` attribute is present and the
-///   specified injection name, if any.
-/// - `Err(syn::Error)`: the attribute syntax is invalid (unknown property or malformed tokens).
+/// Explicit binding marker declared on a component field or provider parameter.
 ///
 /// ---
 ///
-/// 解析并移除字段或参数上的 `#[inject]` 属性。
-///
-/// # 支持格式
-/// - `#[inject]`: 按类型注入
-/// - `#[inject("name")]`: 按名称注入（简写）
-/// - `#[inject(name = "name")]`: 按名称注入（键值对）
-///
-/// # 返回值
-/// - `Ok((bool, Option<String>))`: 是否存在 `#[inject]` 属性以及指定的注入名称（如果有）。
-/// - `Err(syn::Error)`: 属性语法非法（未知属性名或格式错误）。
-pub(crate) fn parse_and_strip_inject(
-    attrs: &mut Vec<Attribute>,
-) -> syn::Result<(bool, Option<String>)> {
-    let mut is_injected = false;
-    let mut inject_name = None;
-    let mut indices_to_remove = Vec::new();
-
-    // 1. 遍历属性寻找 #[inject]
-    for (i, attr) in attrs.iter().enumerate() {
-        if !attr_path_ends_with(attr, "inject") {
-            continue;
-        }
-        is_injected = true;
-        indices_to_remove.push(i);
-
-        match &attr.meta {
-            Meta::Path(_) => {}
-            Meta::List(meta) => {
-                let parsed = meta.parse_args_with(|input: ParseStream| -> syn::Result<Option<String>> {
-                    if input.is_empty() {
-                        return Ok(None);
-                    }
-
-                    // 情况 A: 直接字符串 #[inject("foo")]
-                    if input.peek(LitStr) {
-                        let lit: LitStr = input.parse()?;
-                        if !input.is_empty() {
-                            return Err(input.error("unexpected tokens after inject name"));
-                        }
-                        return Ok(Some(lit.value()));
-                    }
-
-                    // 情况 B: 键值对 #[inject(name="foo")]
-                    if input.peek(Ident) {
-                        let key: Ident = input.parse()?;
-                        if key != "name" {
-                            return Err(syn::Error::new(
-                                key.span(),
-                                format!("unsupported #[inject] property `{key}`; expected `name`"),
-                            ));
-                        }
-                        let _: Token![=] = input.parse()?;
-                        let value: LitStr = input.parse()?;
-                        if !input.is_empty() {
-                            return Err(input.error("unexpected tokens after inject name"));
-                        }
-                        return Ok(Some(value.value()));
-                    }
-
-                    Err(input.error(
-                        "invalid #[inject] attribute; expected `#[inject]`, `#[inject(\"name\")]`, or `#[inject(name = \"name\")]`",
-                    ))
-                })?;
-                if parsed.is_some() {
-                    inject_name = parsed;
-                }
-            }
-            Meta::NameValue(_) => {
-                return Err(syn::Error::new_spanned(
-                    attr,
-                    "invalid #[inject] attribute; expected `#[inject]`, `#[inject(\"name\")]`, or `#[inject(name = \"name\")]`",
-                ));
-            }
-        }
-    }
-
-    // 2. 移除 #[inject] 属性
-    // 必须倒序移除，以防止索引偏移导致移除错误的属性
-    for i in indices_to_remove.into_iter().rev() {
-        attrs.remove(i);
-    }
-
-    Ok((is_injected, inject_name))
+/// 组件字段或 provider 参数上显式声明的绑定方式。
+pub(crate) enum ExplicitBinding {
+    None,
+    Container { name: Option<String> },
+    Config { path: String },
 }
 
-/// Resolved dependency injection access plan for one injected target (component field or provider
-/// parameter).
-///
-/// `retrieval` is an expression referencing the local `container` binding and evaluates to the
-/// injected value (`Arc<T>`, `Arc<dyn Trait>`, or `Vec<Arc<dyn Trait>>`).
+/// Binding behavior used when no explicit marker is present.
 ///
 /// ---
 ///
-/// 单个注入目标（组件字段或 provider 参数）解析后的依赖注入方案。
+/// 未显式声明绑定标记时的默认行为。
+#[derive(Clone, Copy)]
+pub(crate) enum ImplicitBinding {
+    Container,
+    Default,
+}
+
+/// Resolved binding plan for one component field or provider parameter.
 ///
-/// `retrieval` 是引用局部变量 `container` 的表达式，求值得到注入值
-/// （`Arc<T>`、`Arc<dyn Trait>` 或 `Vec<Arc<dyn Trait>>`）。
-pub(crate) struct ResolvedInjection {
+/// `retrieval` references the generated `container` / `_config` locals and evaluates to the
+/// field or parameter value.
+///
+/// ---
+///
+/// 单个组件字段或 provider 参数的绑定方案。
+///
+/// `retrieval` 引用生成代码中的 `container` / `_config` 局部变量，求值得到字段或参数值。
+pub(crate) struct ResolvedBinding {
     pub(crate) dependency_name: Option<String>,
     pub(crate) trait_dependency: Option<proc_macro2::TokenStream>,
     pub(crate) type_dependency: Option<proc_macro2::TokenStream>,
     pub(crate) retrieval: proc_macro2::TokenStream,
+}
+
+/// Parses and strips explicit binding markers from a field or parameter.
+///
+/// Supported forms:
+/// - `#[inject]`, `#[inject("name")]`, `#[inject(name = "name")]`
+/// - `#[value("config.path")]`, `#[value(path = "config.path")]`
+///
+/// At most one binding attribute is allowed per target; combining `#[inject]` and `#[value]`
+/// or repeating either is an error.
+///
+/// ---
+///
+/// 解析并移除字段或参数上的显式绑定标记。
+///
+/// 支持格式：
+/// - `#[inject]`、`#[inject("name")]`、`#[inject(name = "name")]`
+/// - `#[value("config.path")]`、`#[value(path = "config.path")]`
+///
+/// 同一目标最多只能有一个绑定属性；同时使用 `#[inject]` 与 `#[value]` 或重复标记都会报错。
+pub(crate) fn parse_and_strip_binding_attrs(
+    attrs: &mut Vec<Attribute>,
+    target: &str,
+) -> syn::Result<ExplicitBinding> {
+    let mut binding = ExplicitBinding::None;
+    let mut indices_to_remove = Vec::new();
+
+    for (i, attr) in attrs.iter().enumerate() {
+        if attr_path_ends_with(attr, "inject") {
+            indices_to_remove.push(i);
+            let parsed = parse_inject_attr(attr)?;
+            if !matches!(binding, ExplicitBinding::None) {
+                return Err(conflicting_binding_error(attr, target));
+            }
+            binding = ExplicitBinding::Container { name: parsed };
+        } else if attr_path_ends_with(attr, "value") {
+            indices_to_remove.push(i);
+            let parsed = parse_value_attr(attr)?;
+            if !matches!(binding, ExplicitBinding::None) {
+                return Err(conflicting_binding_error(attr, target));
+            }
+            binding = ExplicitBinding::Config { path: parsed };
+        }
+    }
+
+    // 必须倒序移除，防止索引偏移导致移除错误的属性
+    for i in indices_to_remove.into_iter().rev() {
+        attrs.remove(i);
+    }
+
+    Ok(binding)
+}
+
+fn conflicting_binding_error(attr: &Attribute, target: &str) -> syn::Error {
+    syn::Error::new_spanned(
+        attr,
+        format!(
+            "duplicate or conflicting binding attribute on {target}; use only one of #[inject] or #[value]"
+        ),
+    )
+}
+
+fn parse_inject_attr(attr: &Attribute) -> syn::Result<Option<String>> {
+    match &attr.meta {
+        Meta::Path(_) => Ok(None),
+        Meta::List(meta) => meta.parse_args_with(|input: ParseStream| -> syn::Result<Option<String>> {
+            if input.is_empty() {
+                return Ok(None);
+            }
+
+            // 情况 A: 直接字符串 #[inject("foo")]
+            if input.peek(LitStr) {
+                let lit: LitStr = input.parse()?;
+                if !input.is_empty() {
+                    return Err(input.error("unexpected tokens after inject name"));
+                }
+                return Ok(Some(lit.value()));
+            }
+
+            // 情况 B: 键值对 #[inject(name="foo")]
+            if input.peek(Ident) {
+                let key: Ident = input.parse()?;
+                if key != "name" {
+                    return Err(syn::Error::new(
+                        key.span(),
+                        format!("unsupported #[inject] property `{key}`; expected `name`"),
+                    ));
+                }
+                let _: Token![=] = input.parse()?;
+                let value: LitStr = input.parse()?;
+                if !input.is_empty() {
+                    return Err(input.error("unexpected tokens after inject name"));
+                }
+                return Ok(Some(value.value()));
+            }
+
+            Err(input.error(
+                "invalid #[inject] attribute; expected `#[inject]`, `#[inject(\"name\")]`, or `#[inject(name = \"name\")]`",
+            ))
+        }),
+        Meta::NameValue(_) => Err(syn::Error::new_spanned(
+            attr,
+            "invalid #[inject] attribute; expected `#[inject]`, `#[inject(\"name\")]`, or `#[inject(name = \"name\")]`",
+        )),
+    }
+}
+
+fn parse_value_attr(attr: &Attribute) -> syn::Result<String> {
+    if !matches!(attr.meta, Meta::List(_)) {
+        return Err(syn::Error::new_spanned(
+            attr,
+            "invalid #[value] attribute; expected `#[value(\"config.path\")]` or `#[value(path = \"config.path\")]`",
+        ));
+    }
+
+    let path = if let Ok(lit) = attr.parse_args::<LitStr>() {
+        lit.value()
+    } else {
+        let mut parsed_path = None;
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("path") {
+                let value: LitStr = meta.value()?.parse()?;
+                parsed_path = Some(value.value());
+                Ok(())
+            } else {
+                Err(meta.error("unsupported #[value] property; expected `path`"))
+            }
+        })?;
+        parsed_path.ok_or_else(|| {
+            syn::Error::new_spanned(
+                attr,
+                "missing `path` argument in #[value]; expected `#[value(\"config.path\")]`",
+            )
+        })?
+    };
+
+    if path.trim().is_empty() {
+        return Err(syn::Error::new_spanned(
+            attr,
+            "configuration path in #[value] must not be empty",
+        ));
+    }
+
+    Ok(path)
+}
+
+/// Resolves one binding target against its explicit marker and implicit default.
+///
+/// ---
+///
+/// 根据显式标记与默认策略解析单个绑定目标。
+pub(crate) fn resolve_binding(
+    explicit: ExplicitBinding,
+    implicit: ImplicitBinding,
+    ty: &Type,
+    target: &str,
+) -> syn::Result<ResolvedBinding> {
+    match explicit {
+        ExplicitBinding::Config { path } => Ok(ResolvedBinding {
+            dependency_name: None,
+            trait_dependency: None,
+            type_dependency: None,
+            retrieval: quote! {
+                ::simple_starter_core::get_config_to_struct::<#ty>(_config, #path)?
+            },
+        }),
+        ExplicitBinding::Container { name } => resolve_injection(ty, name, target),
+        ExplicitBinding::None => match implicit {
+            ImplicitBinding::Container => resolve_injection(ty, None, target),
+            ImplicitBinding::Default => Ok(ResolvedBinding {
+                dependency_name: None,
+                trait_dependency: None,
+                type_dependency: None,
+                retrieval: quote! { Default::default() },
+            }),
+        },
+    }
 }
 
 /// Resolves how a single injection target is fetched from the container.
@@ -202,11 +300,11 @@ pub(crate) struct ResolvedInjection {
 /// 解析单个注入目标从容器获取的方式。
 ///
 /// `target` 仅用于错误消息中描述目标（如 `field 'db'` 或 `provider argument`）。
-pub(crate) fn resolve_injection(
+fn resolve_injection(
     ty: &Type,
     inject_name: Option<String>,
     target: &str,
-) -> syn::Result<ResolvedInjection> {
+) -> syn::Result<ResolvedBinding> {
     if is_vec_arc_dyn_trait(ty) {
         // Vec<Arc<dyn Trait>> → 收集所有实现，无法按名收窄
         if inject_name.is_some() {
@@ -219,7 +317,7 @@ pub(crate) fn resolve_injection(
         }
         let trait_obj = get_dyn_trait_in_vec_arc(ty).expect("checked Vec<Arc<dyn Trait>>");
         let trait_type = trait_object_to_type(trait_obj);
-        return Ok(ResolvedInjection {
+        return Ok(ResolvedBinding {
             dependency_name: None,
             trait_dependency: Some(quote! { ::std::any::TypeId::of::<#trait_type>() }),
             type_dependency: None,
@@ -234,14 +332,14 @@ pub(crate) fn resolve_injection(
         if let Some(name) = inject_name {
             // 按名称注入：依赖明确，直接加名称即可，
             // 不需要 trait TypeId 依赖（避免对其他无关实现建立虚假依赖边）
-            return Ok(ResolvedInjection {
+            return Ok(ResolvedBinding {
                 dependency_name: Some(name.clone()),
                 trait_dependency: None,
                 type_dependency: None,
                 retrieval: quote! { container.get_component_by_trait_and_name::<#trait_type>(#name)? },
             });
         }
-        return Ok(ResolvedInjection {
+        return Ok(ResolvedBinding {
             dependency_name: None,
             trait_dependency: Some(quote! { ::std::any::TypeId::of::<#trait_type>() }),
             type_dependency: None,
@@ -253,18 +351,20 @@ pub(crate) fn resolve_injection(
     let Some(inner_type) = get_arc_inner_type(ty) else {
         return Err(syn::Error::new(
             ty.span(),
-            format!("{target} must be of type Arc<T>, Arc<dyn Trait>, or Vec<Arc<dyn Trait>>"),
+            format!(
+                "{target} must be of type Arc<T>, Arc<dyn Trait>, or Vec<Arc<dyn Trait>>; for configuration values use #[value(\"config.path\")]"
+            ),
         ));
     };
     if let Some(name) = inject_name {
-        Ok(ResolvedInjection {
+        Ok(ResolvedBinding {
             dependency_name: Some(name.clone()),
             trait_dependency: None,
             type_dependency: None,
             retrieval: quote! { container.get_component_by_name::<#inner_type>(#name)? },
         })
     } else {
-        Ok(ResolvedInjection {
+        Ok(ResolvedBinding {
             dependency_name: None,
             trait_dependency: None,
             type_dependency: Some(quote! { ::std::any::TypeId::of::<#inner_type>() }),

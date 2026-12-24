@@ -17,7 +17,7 @@
 1. **注册**：`#[component]` / `#[provider]` / `#[configuration]` 宏在编译期生成静态注册元数据，通过 `inventory` 自动收集（Rust 无反射，依赖编译期静态收集）。
 2. **条件过滤**：注册期统一评估 `condition` 表达式，不满足者不参与装配。
 3. **依赖排序**：基于组件声明的三类依赖（名称 / trait / 类型）构建有向图，Kahn 拓扑排序得到创建顺序；存在依赖环时排序结果数小于组件总数，报错并给出环路径。
-4. **创建**：按依赖序调用构造函数，非注入字段使用 `Default::default()` 填充。
+4. **创建**：按依赖序调用构造函数；未标记 `#[inject]` / `#[value]` 的字段使用 `Default::default()` 填充。
 5. **初始化**：每个组件创建完成后**立即**执行 `init_method`（注入完成后即执行，对应 Spring `@PostConstruct`；拓扑序保证依赖组件先完成 create + init，init 内可安全访问全部依赖组件）。方法签名 `async fn init(&self)`：以 `Arc<T>` 共享引用调用，实例所有权仍在仓库，仅能读取/借用自身。
 6. **容器就绪批次（可选）**：全部组件创建 + 初始化完成后，按创建序批次执行 `ComponentLifecycle::after_all_ready`（对应 Spring `SmartInitializingSingleton`）。
 7. **销毁前批次（可选）**：退出时先按创建序逆序批次执行 `ComponentLifecycle::before_destroy`（此时全局缓存未清空、全部组件存活可互相解析），再进入逐组件销毁。
@@ -25,7 +25,7 @@
 
 ### 2. 依赖注入
 
-注入目标支持三种形态，依赖声明方式决定注入策略：
+容器注入目标支持三种形态，依赖声明方式决定注入策略；`#[value]` 不经过容器，直接读取配置路径：
 
 | 字段/参数形态 | 注入语义 | 依赖声明 |
 |---|---|---|
@@ -34,6 +34,7 @@
 | `Arc<dyn Trait>`（无名称） | 按 trait 注入唯一实现（多个实现报错） | trait TypeId |
 | `Arc<dyn Trait>`（有名称） | 按 trait + 名称注入指定实现 | 组件名 |
 | `Vec<Arc<dyn Trait>>` | 收集该 trait 的全部实现（不可按名） | trait TypeId |
+| `T` + `#[value("config.path")]` | 直接绑定合并后的配置值（非容器注入；`T: serde::de::DeserializeOwned`） | 无 |
 
 ### 3. trait 对象注入与安全类型擦除
 
@@ -62,7 +63,25 @@
 
 ### 5. 配置分层
 
-配置按优先级从低到高合并：**硬编码默认 → 插件默认配置 → 用户代码默认配置 → application.toml → application-{profile}.toml**。合并后的全局配置由 `AppContext` 持有（`AppContext::config()`），经插件 components_ready / finalize、启动/关闭钩子与 create 回调（配置组件）分发；通过 `get_config_value_by_path(&config, "a.b.c")` 按点分路径读取，或 `get_config_to_struct::<T>(&config, "prefix")` 反序列化为结构体。
+配置按优先级从低到高合并：**硬编码默认 → 插件默认配置 → 用户代码默认配置 → application.toml → application-{profile}.toml**。合并后的全局配置由 `AppContext` 持有（`AppContext::config()`），经插件 components_ready / finalize、启动/关闭钩子与 create 回调（配置组件与 `#[value]` 绑定）分发；通过 `get_config_value_by_path(&config, "a.b.c")` 按点分路径读取，或 `get_config_to_struct::<T>(&config, "prefix")` 反序列化为结构体。
+
+框架级启动环境变量共三个：`SIMPLE_STARTER_PROFILE` 指定激活的 profile（优先于 `[app].profile`）；`SIMPLE_STARTER_CONFIG_DIR` 指定查找 `application.toml` 与 profile 文件的最高优先级目录；`SIMPLE_STARTER_LOG_FILTER` 覆盖 tracing 过滤指令（非法指令会被忽略；未设置、为空或不含任何有效指令时回退到 `[logger].level`）。
+
+合并后的配置字符串值可通过占位符引用环境变量，主要用于存放不适合写入 TOML 文件的敏感信息：
+
+```toml
+[database]
+password = "${DB_PASSWORD}"
+dsn = "${DATABASE_DSN:sqlite:///tmp/default.db}"
+literal = "$${NOT_A_PLACEHOLDER}"
+```
+
+- `${VAR}` 为必填：`VAR` 未设置或不是合法 Unicode 时启动失败。
+- `${VAR:default}`：`VAR` 未设置时使用 `default`；显式设置为空字符串时保留为空值。默认值从第一个 `:` 之后开始。
+- `$${` 转义为字面量 `${`，其余 `$` 原样保留。
+- 占位符只在最终合并后的配置树上展开一次（默认配置、`application.toml` 与 profile 文件合并完成之后）。被高层配置覆盖的低层占位符不会被解析，也不会导致启动失败。
+- 仅展开 TOML 字符串值（数组内的字符串同样展开），替换结果不会再次扫描；不做类型转换，数字、布尔等设置请直接写 TOML 字面量。
+- 占位符解析回执在日志系统初始化后输出，只记录配置路径与环境变量名，不记录解析后的值。
 
 ### 6. 条件注册
 
@@ -175,12 +194,13 @@ fn main() {
 | `#[provider]` | 标记函数为组件工厂：`name` / `destroy_method` / `condition` / `primary` |
 | `#[configuration]` | 标记结构体为配置组件，从全局配置反序列化 |
 | `#[inject]` | 标记字段/参数注入依赖 |
+| `#[value]` | 将字段/参数直接绑定到点分配置路径（`#[value("config.path")]`） |
 | `#[injectable]` | 标记 trait 实现，注册 trait → 实现映射 |
 | `#[lifecycle]` | 标记 `ComponentLifecycle` 实现，注册容器级周期回调（`after_all_ready` / `before_destroy`） |
 | `#[event_listener]` | 声明式事件监听器 |
 
 ```rust
-use simple_starter_core::{component, configuration, inject, injectable, provider};
+use simple_starter_core::{component, configuration, injectable, provider};
 
 // 配置组件：从 TOML 的 [database] 段反序列化
 #[derive(serde::Deserialize)]
@@ -202,6 +222,8 @@ async fn main_db() -> anyhow::Result<DatabaseConnection> { /* ... */ }
 struct UserService {
     #[inject]
     db: std::sync::Arc<DatabaseConnection>,
+    #[value("database.pool_size")]
+    pool_size: u32,
 }
 impl UserService {
     async fn init(&self) -> anyhow::Result<()> { Ok(()) }
@@ -434,7 +456,8 @@ graph TD
         CheckProfile -- 是 --> LoadProfile["加载 application-{profile}.toml"]
         LoadProfile --> MergeConfig["合并配置: 默认 + 基础 + Profile"]
         CheckProfile -- 否 --> MergeConfig
-        MergeConfig --> InstallConfigSnapshot["安装配置快照 app_config"]
+        MergeConfig --> ExpandPlaceholders["展开字符串值中的环境变量占位符"]
+        ExpandPlaceholders --> InstallConfigSnapshot["安装配置快照 app_config"]
         InstallConfigSnapshot --> InitTracing[初始化 Tracing 日志系统]
         InitTracing --> SetupLayers[设置日志层 & 文件守卫]
     end

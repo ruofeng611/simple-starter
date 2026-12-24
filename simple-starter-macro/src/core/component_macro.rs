@@ -1,4 +1,6 @@
-use crate::utils::macro_build_util::{parse_and_strip_inject, resolve_injection};
+use crate::utils::macro_build_util::{
+    ImplicitBinding, parse_and_strip_binding_attrs, resolve_binding,
+};
 use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::quote;
@@ -28,7 +30,8 @@ pub(crate) fn component_macro(args: TokenStream, input: TokenStream) -> TokenStr
 ///
 /// # Behavior
 /// 1. Parses the component configuration (name, init method, destroy method).
-/// 2. Scans the struct fields and handles `#[inject]` dependency injection (including trait object support).
+/// 2. Scans the struct fields and resolves `#[inject]` dependency injection (including trait
+///    object support) and `#[value]` configuration binding.
 /// 3. Generates the constructor closure (Constructor), which assembles dependencies automatically.
 /// 4. Registers the component metadata through `inventory`.
 ///
@@ -38,7 +41,7 @@ pub(crate) fn component_macro(args: TokenStream, input: TokenStream) -> TokenStr
 ///
 /// # 功能
 /// 1. 解析组件配置（名称、初始化方法、销毁方法）。
-/// 2. 扫描结构体字段，处理 `#[inject]` 依赖注入（含 trait object 支持）。
+/// 2. 扫描结构体字段，处理 `#[inject]` 依赖注入（含 trait object 支持）与 `#[value]` 配置值绑定。
 /// 3. 生成构造闭包（Constructor），自动组装依赖。
 /// 4. 通过 `inventory` 注册组件元数据。
 fn component_on_struct(args: TokenStream, input: TokenStream) -> TokenStream {
@@ -67,26 +70,17 @@ fn component_on_struct(args: TokenStream, input: TokenStream) -> TokenStream {
     if let Data::Struct(ref mut data) = ast.data {
         if let syn::Fields::Named(fields) = &mut data.fields {
             for field in fields.named.iter_mut() {
-                let (is_injected, inject_name) = match parse_and_strip_inject(&mut field.attrs) {
+                let field_ident = field.ident.as_ref().unwrap();
+                let target = format!("field '{}'", field_ident);
+                let explicit = match parse_and_strip_binding_attrs(&mut field.attrs, &target) {
                     Ok(parsed) => parsed,
                     Err(err) => return err.to_compile_error().into(),
                 };
-                let field_ident = field.ident.as_ref().unwrap();
-
-                if !is_injected {
-                    field_injections.push(quote! { #field_ident: Default::default() });
-                    continue;
-                }
-
-                // 解析依赖注入方案并记录对应依赖声明
-                let resolved = match resolve_injection(
-                    &field.ty,
-                    inject_name,
-                    &format!("field '{}'", field_ident),
-                ) {
-                    Ok(resolved) => resolved,
-                    Err(err) => return err.to_compile_error().into(),
-                };
+                let resolved =
+                    match resolve_binding(explicit, ImplicitBinding::Default, &field.ty, &target) {
+                        Ok(resolved) => resolved,
+                        Err(err) => return err.to_compile_error().into(),
+                    };
                 if let Some(name) = resolved.dependency_name {
                     dependencies_names.push(name);
                 }

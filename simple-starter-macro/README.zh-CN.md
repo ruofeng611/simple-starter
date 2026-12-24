@@ -80,8 +80,9 @@ pub struct DefaultCacheService;
 ```rust
 #[component(name = "databaseComponent", init_method = "init", destroy_method = "disconnect")]
 struct DatabaseComponent {
-    url: String,                       // 非注入字段用 Default::default() 填充
+    url: String,                       // 未标记 #[inject] / #[value] 的字段用 Default::default() 填充
     #[inject] cache: Arc<dyn CacheService>,  // 注入字段见 #[inject]
+    #[value("database.pool_size")] pool_size: u32, // 配置值绑定见 #[value]
 }
 
 impl DatabaseComponent {
@@ -94,7 +95,7 @@ impl DatabaseComponent {
 
 #### 2. `#[provider]` —— 函数工厂
 
-把函数注册为组件工厂，适用于第三方库类型或需要复杂初始化的对象。函数参数自动按类型注入（规则同 `#[inject]`）；同步与异步函数均可，返回值可包裹 `Result<T, E>`（自动剥离 `Result` 外层并传播错误）或直接返回 `T`，组件类型即最终解包的 `T`。支持参数：
+把函数注册为组件工厂，适用于第三方库类型或需要复杂初始化的对象。函数参数默认自动从容器注入（规则同 `#[inject]`）；标记 `#[value("config.path")]` 时改为直接从合并后的配置绑定具体值。同步与异步函数均可，返回值可包裹 `Result<T, E>`（自动剥离 `Result` 外层并传播错误）或直接返回 `T`，组件类型即最终解包的 `T`。支持参数：
 
 | 参数 | 说明 |
 |---|---|
@@ -130,7 +131,7 @@ struct UserService {
 }
 ```
 
-**参数注入**：provider 函数参数**默认全部注入**（`#[inject]` 标记可选，仅作声明）；支持按类型与按名两种方式：
+**参数注入**：provider 函数参数**默认全部注入**（`#[inject]` 标记可选，仅作声明），但标记 `#[value("config.path")]` 的参数改为读取配置值；容器注入支持按类型与按名两种方式：
 
 | 参数形态 | 行为 |
 |---|---|
@@ -139,6 +140,7 @@ struct UserService {
 | `Arc<dyn Trait>` | 按 trait 注入唯一实现（多个实现报错） |
 | `Arc<dyn Trait>` + `#[inject(name = "x")]` | 按 trait + 组件名注入指定实现 |
 | `Vec<Arc<dyn Trait>>` | 收集该 trait 全部实现（带 `#[inject(name = ...)]` 会编译报错） |
+| `T` + `#[value("config.path")]` | 直接从合并后的 TOML 配置绑定值（`T: serde::de::DeserializeOwned`，无需 `Arc`） |
 
 ```rust
 #[provider]
@@ -147,12 +149,13 @@ async fn report_service(
     #[inject(name = "backupDb")] backup: Arc<Database>,        // 按名注入具体类型
     #[inject(name = "JsonParser")] json: Arc<dyn FileParser>,  // 按名注入 trait 实现
     all: Vec<Arc<dyn FileParser>>,                             // 收集全部实现
+    #[value("report.limit")] limit: u32,                       // 配置值绑定
 ) -> anyhow::Result<ReportService> { /* ... */ }
 ```
 
 #### 3. `#[configuration]` —— 配置组件
 
-将结构体注册为配置组件：启动时从全局配置（TOML）按 `prefix` 反序列化，要求结构体实现 `serde::Deserialize`。单参数简写：`#[configuration("server.http")]`；完整写法支持 `name` 与 `condition`。
+将结构体注册为配置组件：启动时从全局配置（TOML）按 `prefix` 反序列化，要求结构体满足 `serde::de::DeserializeOwned`（通常通过 `#[derive(serde::Deserialize)]` 实现）。单参数简写：`#[configuration("server.http")]`；完整写法支持 `name` 与 `condition`。
 
 ```rust
 #[derive(serde::Deserialize)]
@@ -180,7 +183,19 @@ struct ParserController {
 }
 ```
 
-#### 5. `#[injectable]` —— trait 实现注册
+#### 5. `#[value]` —— 配置值绑定
+
+将组件字段或 provider 参数直接绑定到合并后 TOML 配置中的点分路径，无需先把配置注册成配置组件。读取时环境变量占位符（`${VAR}` / `${VAR:default}`）已展开，目标类型需满足 `serde::de::DeserializeOwned`（通常通过 `#[derive(serde::Deserialize)]` 实现）。支持 `#[value("config.path")]` 与 `#[value(path = "config.path")]` 两种写法。同一目标上最多只能有一个绑定属性（`#[inject]` 或 `#[value]`），同时使用或重复标记会编译报错；路径缺失或类型不匹配会在启动阶段失败，错误中包含配置路径。
+
+```rust
+#[component]
+struct DemoService {
+    #[value("env_test.rustrover_path")] rustrover_path: String,
+    #[value(path = "web.port")] port: u16,
+}
+```
+
+#### 6. `#[injectable]` —— trait 实现注册
 
 作用于 `impl Trait for Type` 块，注册 trait → 实现映射：`trait_type_id` + `impl_type_id` + 类型擦除 accessor（将组件实例 safe downcast 到具体类型后正向 coercion 为 `Arc<dyn Trait>`，再装入 `Box<dyn Any + Send + Sync>` 缓存）。
 
@@ -191,7 +206,7 @@ impl FileParser for JsonParser {
 }
 ```
 
-#### 6. `#[lifecycle]` —— 容器级周期回调
+#### 7. `#[lifecycle]` —— 容器级周期回调
 
 作用于 `impl ComponentLifecycle for Type` 块，注册容器级批次回调（两个方法均有默认空实现，按需覆写）：
 
@@ -216,7 +231,7 @@ impl ComponentLifecycle for DatabaseComponent {
 }
 ```
 
-#### 7. `#[event_listener]` —— 事件监听器
+#### 8. `#[event_listener]` —— 事件监听器
 
 作用于 `impl EventListener<E> for Type` 块，将实现组件注册为该事件类型的监听器：发布器在容器就绪批次（`after_all_ready`）自动收集，事件发布时广播（详见 core README 事件系统）。监听器仅作为回调组件被发布器收集，**不参与 trait 注入**（无需 `#[injectable]`）。
 

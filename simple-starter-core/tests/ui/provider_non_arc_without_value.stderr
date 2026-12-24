@@ -1,0 +1,5 @@
+error: provider argument must be of type Arc<T>, Arc<dyn Trait>, or Vec<Arc<dyn Trait>>; for configuration values use #[value("config.path")]
+ --> tests/ui/provider_non_arc_without_value.rs:6:29
+  |
+6 | fn takes_plain_string(name: String) -> String {
+  |                             ^^^^^^

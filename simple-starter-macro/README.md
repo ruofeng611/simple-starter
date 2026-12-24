@@ -80,8 +80,9 @@ Marks a struct as a component and brings it under lifecycle management. Accepted
 ```rust
 #[component(name = "databaseComponent", init_method = "init", destroy_method = "disconnect")]
 struct DatabaseComponent {
-    url: String,                       // non-injected fields are filled with Default::default()
+    url: String,                       // fields without #[inject] / #[value] use Default::default()
     #[inject] cache: Arc<dyn CacheService>,  // injected fields — see #[inject]
+    #[value("database.pool_size")] pool_size: u32, // configuration value binding — see #[value]
 }
 
 impl DatabaseComponent {
@@ -94,7 +95,7 @@ impl DatabaseComponent {
 
 #### 2. `#[provider]` — function factories
 
-Registers a function as a component factory, which suits third-party types or objects that need non-trivial initialization. Function parameters are injected automatically by type (same rules as `#[inject]`); both synchronous and asynchronous functions are supported, and the return type may wrap `Result<T, E>` (the outer `Result` is stripped and errors are propagated) or return `T` directly — the component type is the resulting `T`. Accepted parameters:
+Registers a function as a component factory, which suits third-party types or objects that need non-trivial initialization. Function parameters are injected from the container automatically unless marked with `#[value("config.path")]` (same rules as `#[inject]` otherwise); both synchronous and asynchronous functions are supported, and the return type may wrap `Result<T, E>` (the outer `Result` is stripped and errors are propagated) or return `T` directly — the component type is the resulting `T`. Accepted parameters:
 
 | Parameter | Description |
 |---|---|
@@ -130,7 +131,7 @@ struct UserService {
 }
 ```
 
-**Parameter injection**: provider function parameters are **all injected by default** (`#[inject]` is optional and purely declarative); both by-type and by-name injection are supported:
+**Parameter injection**: provider function parameters are **all injected by default** (`#[inject]` is optional and purely declarative) unless marked with `#[value("config.path")]`; both by-type and by-name injection are supported:
 
 | Parameter shape | Behavior |
 |---|---|
@@ -139,6 +140,7 @@ struct UserService {
 | `Arc<dyn Trait>` | inject the unique implementation of the trait (an error if several exist) |
 | `Arc<dyn Trait>` + `#[inject(name = "x")]` | inject the implementation selected by trait + component name |
 | `Vec<Arc<dyn Trait>>` | collect every implementation of the trait (combining it with `#[inject(name = ...)]` is a compile error) |
+| `T` + `#[value("config.path")]` | bind directly from the merged TOML configuration (`T: serde::de::DeserializeOwned`, no `Arc` required) |
 
 ```rust
 #[provider]
@@ -147,12 +149,13 @@ async fn report_service(
     #[inject(name = "backupDb")] backup: Arc<Database>,        // concrete type injected by name
     #[inject(name = "JsonParser")] json: Arc<dyn FileParser>,  // trait implementation injected by name
     all: Vec<Arc<dyn FileParser>>,                             // collect all implementations
+    #[value("report.limit")] limit: u32,                       // configuration value binding
 ) -> anyhow::Result<ReportService> { /* ... */ }
 ```
 
 #### 3. `#[configuration]` — configuration components
 
-Registers a struct as a configuration component: at startup it is deserialized from the global configuration (TOML) using `prefix`, so the struct must implement `serde::Deserialize`. Single-argument shorthand: `#[configuration("server.http")]`; the full form also supports `name` and `condition`.
+Registers a struct as a configuration component: at startup it is deserialized from the global configuration (TOML) using `prefix`, so the struct must satisfy `serde::de::DeserializeOwned` (typically via `#[derive(serde::Deserialize)]`). Single-argument shorthand: `#[configuration("server.http")]`; the full form also supports `name` and `condition`.
 
 ```rust
 #[derive(serde::Deserialize)]
@@ -180,7 +183,19 @@ struct ParserController {
 }
 ```
 
-#### 5. `#[injectable]` — trait implementation registration
+#### 5. `#[value]` — configuration value binding
+
+Binds a component field or provider parameter directly to a dot-separated path in the merged TOML configuration, without registering a configuration component first. Environment placeholders (`${VAR}` / `${VAR:default}`) are already expanded when the value is read, and the target type must satisfy `serde::de::DeserializeOwned` (typically via `#[derive(serde::Deserialize)]`). Supported forms: `#[value("config.path")]` and `#[value(path = "config.path")]`. At most one binding attribute (`#[inject]` or `#[value]`) is allowed per target, so combining or repeating them is a compile error; a missing path or type mismatch fails startup with the configuration path in the error.
+
+```rust
+#[component]
+struct DemoService {
+    #[value("env_test.rustrover_path")] rustrover_path: String,
+    #[value(path = "web.port")] port: u16,
+}
+```
+
+#### 6. `#[injectable]` — trait implementation registration
 
 Applies to an `impl Trait for Type` block and registers the trait → implementation mapping: `trait_type_id` + `impl_type_id` + a type-erased accessor (safely downcasts the component instance to the concrete type, performs a forward coercion to `Arc<dyn Trait>`, and boxes it into `Box<dyn Any + Send + Sync>` for caching).
 
@@ -191,7 +206,7 @@ impl FileParser for JsonParser {
 }
 ```
 
-#### 6. `#[lifecycle]` — container-level lifecycle callbacks
+#### 7. `#[lifecycle]` — container-level lifecycle callbacks
 
 Applies to an `impl ComponentLifecycle for Type` block and registers container-level batch callbacks (both methods have an empty default implementation; override as needed):
 
@@ -216,7 +231,7 @@ impl ComponentLifecycle for DatabaseComponent {
 }
 ```
 
-#### 7. `#[event_listener]` — event listeners
+#### 8. `#[event_listener]` — event listeners
 
 Applies to an `impl EventListener<E> for Type` block and registers the implementing component as a listener for that event type: the publisher collects it automatically in the container-ready batch (`after_all_ready`) and broadcasts events when they are published (see the event system section of the core README). Listeners are collected by the publisher purely as callback components and **do not take part in trait injection** (no `#[injectable]` required).
 

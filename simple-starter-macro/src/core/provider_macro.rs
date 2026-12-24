@@ -1,5 +1,6 @@
 use crate::utils::macro_build_util::{
-    get_result_inner_type, get_short_type_name_from_type, parse_and_strip_inject, resolve_injection,
+    ImplicitBinding, get_result_inner_type, get_short_type_name_from_type,
+    parse_and_strip_binding_attrs, resolve_binding,
 };
 use proc_macro::TokenStream;
 use proc_macro2::Span;
@@ -12,7 +13,8 @@ use syn::{FnArg, Ident, ItemFn, LitStr, ReturnType, parse_macro_input, spanned::
 /// # Behavior
 /// Turns a function into a component factory. It suits scenarios where `#[component]` cannot be
 /// added to a struct (such as third-party library types).
-/// Function parameters are handled as dependency injection automatically.
+/// Function parameters are injected from the container automatically unless marked with
+/// `#[value("config.path")]`, which binds the parameter directly from the merged configuration.
 /// Both synchronous and asynchronous functions are supported. The return type may be
 /// `Result<T, E>` / `anyhow::Result<T>` (the inner `T` is extracted as the component type and the
 /// error is propagated with `?`), or the component type `T` directly.
@@ -31,7 +33,8 @@ use syn::{FnArg, Ident, ItemFn, LitStr, ReturnType, parse_macro_input, spanned::
 ///
 /// # 功能
 /// 将一个函数转换为组件工厂。适用于无法给结构体添加 `#[component]` 的场景（如第三方库类型）。
-/// 函数参数会被自动处理为依赖注入。
+/// 函数参数默认自动从容器注入；标记 `#[value("config.path")]` 时改为直接从合并后的配置
+/// 绑定具体值。
 /// 支持同步与异步函数；返回值可以是 `Result<T, E>` / `anyhow::Result<T>`
 /// （自动提取内部类型 `T` 作为组件类型，错误经 `?` 向上传播），也可以直接返回组件类型 `T`。
 ///
@@ -94,19 +97,23 @@ pub(crate) fn provider_macro(args: TokenStream, input: TokenStream) -> TokenStre
                 .into();
             }
             FnArg::Typed(pat_type) => {
-                // 处理参数上的 #[inject]（provider 参数默认全部注入，标记仅作声明）
-                let (_, inject_name) = match parse_and_strip_inject(&mut pat_type.attrs) {
-                    Ok(parsed) => parsed,
-                    Err(err) => return err.to_compile_error().into(),
-                };
+                let explicit =
+                    match parse_and_strip_binding_attrs(&mut pat_type.attrs, "provider argument") {
+                        Ok(parsed) => parsed,
+                        Err(err) => return err.to_compile_error().into(),
+                    };
 
                 let arg_var_name = Ident::new(&format!("arg_{}", i), Span::call_site());
 
-                let resolved =
-                    match resolve_injection(&pat_type.ty, inject_name, "provider argument") {
-                        Ok(resolved) => resolved,
-                        Err(err) => return err.to_compile_error().into(),
-                    };
+                let resolved = match resolve_binding(
+                    explicit,
+                    ImplicitBinding::Container,
+                    &pat_type.ty,
+                    "provider argument",
+                ) {
+                    Ok(resolved) => resolved,
+                    Err(err) => return err.to_compile_error().into(),
+                };
                 if let Some(name) = resolved.dependency_name {
                     dependencies_names.push(name);
                 }

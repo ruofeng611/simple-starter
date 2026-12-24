@@ -50,6 +50,14 @@ name = "trait_condition_override"
 path = "tests/injection/trait_condition_override.rs"
 
 [[test]]
+name = "config_value_injection"
+path = "tests/injection/config_value_injection.rs"
+
+[[test]]
+name = "config_value_missing"
+path = "tests/injection/config_value_missing.rs"
+
+[[test]]
 name = "definition_transform"
 path = "tests/definition/definition_transform.rs"
 
@@ -80,3 +88,7 @@ path = "tests/macros/compile_fail.rs"
 [[test]]
 name = "provider_forms"
 path = "tests/macros/provider_forms.rs"
+
+[[test]]
+name = "env_placeholder"
+path = "tests/config/env_placeholder.rs"

@@ -1,0 +1,5 @@
+error: invalid #[value] attribute; expected `#[value("config.path")]` or `#[value(path = "config.path")]`
+ --> tests/ui/value_missing_path.rs:7:5
+  |
+7 |     #[value]
+  |     ^^^^^^^^

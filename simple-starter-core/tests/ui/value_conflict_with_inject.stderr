@@ -1,0 +1,5 @@
+error: duplicate or conflicting binding attribute on field 'name'; use only one of #[inject] or #[value]
+ --> tests/ui/value_conflict_with_inject.rs:8:5
+  |
+8 |     #[value("app.name")]
+  |     ^^^^^^^^^^^^^^^^^^^^

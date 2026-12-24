@@ -6,7 +6,7 @@
 //!
 //! This crate provides every declarative macro of the simple-starter framework, grouped by target runtime:
 //!
-//! - **core**: `#[component]`, `#[provider]`, `#[configuration]`, `#[inject]`,
+//! - **core**: `#[component]`, `#[provider]`, `#[configuration]`, `#[inject]`, `#[value]`,
 //!   `#[injectable]`, `#[event_listener]`, `#[lifecycle]`
 //! - **aop** (re-exported by `simple-starter-aop`): `#[aspect]`, `#[advise]`
 //! - **web**: `#[rest_controller]`, `#[get]` / `#[post]` / `#[put]` / `#[delete]`,
@@ -40,7 +40,7 @@
 //!
 //! 本 crate 提供 simple-starter 框架的全部声明式宏，按目标运行时分组：
 //!
-//! - **core**：`#[component]`、`#[provider]`、`#[configuration]`、`#[inject]`、
+//! - **core**：`#[component]`、`#[provider]`、`#[configuration]`、`#[inject]`、`#[value]`、
 //!   `#[injectable]`、`#[event_listener]`、`#[lifecycle]`
 //! - **aop**（由 `simple-starter-aop` 重导出）：`#[aspect]`、`#[advise]`
 //! - **web**：`#[rest_controller]`、`#[get]` / `#[post]` / `#[put]` / `#[delete]`、
@@ -270,6 +270,8 @@ pub fn injectable(args: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// Turns a function into a component factory, used to create instances of third-party types
 /// whose source code cannot be modified directly.
+/// Function parameters are injected from the container by default; mark a parameter with
+/// `#[value("config.path")]` to bind it directly from the merged TOML configuration instead.
 /// Both synchronous and asynchronous functions are supported. The return type may be
 /// `Result<T, E>` / `anyhow::Result<T>` (the macro extracts the inner type `T` as the component
 /// type and propagates errors with `?`), or the component type `T` directly.
@@ -304,6 +306,8 @@ pub fn injectable(args: TokenStream, item: TokenStream) -> TokenStream {
 /// 定义一个组件提供者（Provider）。
 ///
 /// 将函数转换为组件工厂，用于创建无法直接修改源码的第三方类型实例。
+/// 函数参数默认从容器注入；在参数上标记 `#[value("config.path")]` 可直接从合并后的
+/// TOML 配置绑定具体值。
 /// 支持同步与异步函数；返回值可以是 `Result<T, E>` / `anyhow::Result<T>`
 /// （宏自动提取内部类型 `T` 作为组件类型，错误经 `?` 向上传播），也可以直接返回组件类型 `T`。
 ///
@@ -371,7 +375,8 @@ pub fn configuration(args: TokenStream, item: TokenStream) -> TokenStream {
 /// Marks a dependency injection field.
 ///
 /// Note: the actual logic is handled by the `component` or `provider` macros; this macro only
-/// exists so that the syntax check passes.
+/// exists so that the syntax check passes. It cannot be combined with `#[value]` on the same
+/// field or parameter.
 ///
 /// Usage:
 /// ```ignore
@@ -387,6 +392,7 @@ pub fn configuration(args: TokenStream, item: TokenStream) -> TokenStream {
 /// 标记依赖注入字段。
 ///
 /// 注意：实际逻辑在 `component` 或 `provider` 宏中处理，此宏仅用于通过语法检查。
+/// 同一字段或参数上不能与 `#[value]` 同时使用。
 ///
 /// 用法：
 /// ```ignore
@@ -398,6 +404,48 @@ pub fn configuration(args: TokenStream, item: TokenStream) -> TokenStream {
 /// ```
 #[proc_macro_attribute]
 pub fn inject(_args: TokenStream, item: TokenStream) -> TokenStream {
+    item
+}
+
+/// Marks a component field or provider parameter as a configuration value binding.
+///
+/// The field or parameter is deserialized from the merged TOML configuration at the dot-separated
+/// path (for example `env_test.rustrover_path`), and environment placeholders are already expanded.
+/// The target type must satisfy `serde::de::DeserializeOwned` (typically via
+/// `#[derive(serde::Deserialize)]`). It cannot be combined with `#[inject]` on the same field or
+/// parameter (at most one binding attribute is allowed per target).
+/// The actual binding logic is handled by the `component` or `provider` macro; this macro only
+/// exists so that the syntax check passes.
+///
+/// Usage:
+/// ```ignore
+/// #[component]
+/// pub struct DemoService {
+///     #[value("web.port")]
+///     port: u16,
+/// }
+/// ```
+///
+/// ---
+///
+/// 标记组件字段或 provider 参数为配置值绑定。
+///
+/// 字段或参数会从合并后的 TOML 配置中按点分路径（如 `env_test.rustrover_path`）
+/// 反序列化，环境变量占位符此时已展开。目标类型需满足 `serde::de::DeserializeOwned`
+/// （通常通过 `#[derive(serde::Deserialize)]` 实现）。同一字段或参数上不能与 `#[inject]`
+/// 同时使用（每个目标最多允许一个绑定属性）。实际绑定逻辑由 `component` 或 `provider` 宏处理，
+/// 此宏仅用于通过语法检查。
+///
+/// 用法：
+/// ```ignore
+/// #[component]
+/// pub struct DemoService {
+///     #[value("web.port")]
+///     port: u16,
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn value(_args: TokenStream, item: TokenStream) -> TokenStream {
     item
 }
 

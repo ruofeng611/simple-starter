@@ -159,7 +159,7 @@ macro_rules! submit {
 
 // 2. 核心宏重导出（依赖方无需直接依赖 simple-starter-macro）
 pub use simple_starter_macro::{
-    component, configuration, event_listener, inject, injectable, lifecycle, provider,
+    component, configuration, event_listener, inject, injectable, lifecycle, provider, value,
 };
 
 // 3. 核心入口与工具

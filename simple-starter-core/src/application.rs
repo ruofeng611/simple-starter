@@ -569,8 +569,9 @@ impl Application {
     /// 已部分初始化的资源仍由 `Drop` 关闭流程清理。CLI 程序需要返回非零退出码、集成测试需要断言启动失败时优先使用此入口。
     pub fn try_run(mut self) -> anyhow::Result<()> {
         // 1. 加载全局配置并写入应用上下文
-        let (merged_config, config_files) = global_config_load(self.get_merged_default_config())
-            .context("Configuration load failed")?;
+        let (merged_config, config_files, placeholder_resolutions) =
+            global_config_load(self.get_merged_default_config())
+                .context("Configuration load failed")?;
         self.context
             .set_config(Arc::new(merged_config))
             .map_err(|_| anyhow!("Failed to set global config (already initialized)"))?;
@@ -602,6 +603,21 @@ impl Application {
         } else {
             for path in &config_files {
                 info!("Loaded configuration file: {}", path.display());
+            }
+        }
+
+        // 占位符解析回执：只记录配置路径与环境变量名，不记录解析后的值
+        for item in &placeholder_resolutions {
+            if item.used_default {
+                info!(
+                    "Resolved configuration placeholder: [{}] using default value (environment variable '{}' is unset)",
+                    item.config_path, item.env_var
+                );
+            } else {
+                info!(
+                    "Resolved configuration placeholder: [{}] from environment variable '{}'",
+                    item.config_path, item.env_var
+                );
             }
         }
 
@@ -761,8 +777,9 @@ impl Application {
         let log_level = tracing::Level::from_str(&logger_config.level)
             .map_err(|_| anyhow::anyhow!("Invalid log level: {}", &logger_config.level))?;
         let filter_layer = EnvFilter::builder()
-            .with_default_directive(log_level.into()) // 如果没有 RUST_LOG，就用这个
-            .from_env_lossy(); // 尝试读取 RUST_LOG，如果格式不对不报错，而是忽略环境变量
+            .with_default_directive(log_level.into()) // 未设置或无有效指令时使用 [logger].level
+            .with_env_var("SIMPLE_STARTER_LOG_FILTER")
+            .from_env_lossy(); // 读取 SIMPLE_STARTER_LOG_FILTER；非法指令被忽略，全部无效时回退默认级别
 
         // 2. 决定时区：应用通用时区（日志与定时任务共用；`local` 读取失败回退 UTC）
         let (offset, offset_fallback) = app_config.resolve_offset()?;
